@@ -1,0 +1,6 @@
+/target
+Radar.exe
+fonti.toml
+stato.json
+errore.txt
+*.bak

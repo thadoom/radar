@@ -1,0 +1,22 @@
+[package]
+name = "radar"
+version = "0.1.0"
+edition = "2024"
+description = "Un giornale personale da desktop per i tuoi feed, con allerta per parole e controllo delle falle nei lockfile (OSV)"
+license = "MIT"
+repository = "https://github.com/thadoom/radar"
+rust-version = "1.85"
+
+[dependencies]
+ureq = { version = "3", features = ["json"] }
+feed-rs = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+eframe = "0.31"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
