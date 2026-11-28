@@ -3,11 +3,15 @@
 //!   radar --giro            un controllo e basta (per un'attività pianificata)
 //!   radar --servizio        controlla da solo all'intervallo di fonti.toml, per sempre (systemd su Linux)
 //!   radar --prova-webhook   manda tre avvisi finti al webhook per vedere come arrivano
+//!   radar --aggiorna        scarica e installa l'ultima versione, se è più nuova
 //! Compilato con --no-default-features non c'è la finestra e senza argomenti parte --servizio.
 //! Configurazione e stato stanno in %APPDATA%\Radar (Windows) o ~/.config/radar; RADAR_DIR o un argomento li spostano.
 #![cfg_attr(all(not(test), feature = "finestra"), windows_subsystem = "windows")]
 #![cfg_attr(not(feature = "finestra"), allow(dead_code))] // senza finestra restano funzioni che usa solo lei
 
+#[macro_use]
+mod lingua;
+mod aggiorna;
 mod avvisi;
 #[cfg(feature = "finestra")]
 mod finestra;
@@ -27,7 +31,26 @@ fn main() {
         unsafe { AttachConsole(u32::MAX) }; // ATTACH_PARENT_PROCESS; senza una console non succede niente
     }
     let dir = cartella();
+    lingua::imposta(&motore::config(&dir).map(|c| c.lingua).unwrap_or_default(), &dir);
+    aggiorna::pulisci();
     let opzione = |x: &str| env::args().any(|a| a == x);
+    if opzione("--aggiorna") {
+        match aggiorna::controlla() {
+            Ok(None) => println!("{}", tr!("Hai già l'ultima versione ({v}).", v = env!("CARGO_PKG_VERSION"))),
+            Ok(Some(n)) => match aggiorna::installa(&n) {
+                Ok(_) => println!("{}", tr!("Aggiornato alla {v}.", v = n.numero)),
+                Err(e) => {
+                    eprintln!("{}", tr!("Aggiornamento non riuscito: {e}", e = e));
+                    std::process::exit(1);
+                }
+            },
+            Err(e) => {
+                eprintln!("{}", tr!("Non riesco a sapere qual è l'ultima versione: {e}", e = e));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if opzione("--giro") {
         if let Err(e) = motore::giro(&dir, motore::carica(&dir)) {
             let _ = fs::write(dir.join("errore.txt"), &e);
@@ -37,9 +60,9 @@ fn main() {
         return;
     }
     if opzione("--prova-webhook") {
-        let esito = motore::config(&dir).and_then(|c| c.webhook().ok_or_else(|| "nessun webhook: mettilo in fonti.toml (webhook = \"...\") o in RADAR_WEBHOOK".into())).and_then(|u| avvisi::prova(&u));
+        let esito = motore::config(&dir).and_then(|c| c.webhook().ok_or_else(|| tr!("nessun webhook: mettilo in fonti.toml (webhook = \"...\") o in RADAR_WEBHOOK").into())).and_then(|u| avvisi::prova(&u));
         match esito {
-            Ok(()) => println!("Mandati tre avvisi di prova."),
+            Ok(()) => println!("{}", tr!("Mandati tre avvisi di prova.")),
             Err(e) => {
                 eprintln!("{e}");
                 std::process::exit(1);
@@ -51,7 +74,7 @@ fn main() {
     let dopo = |x: &str| env::args().skip_while(|a| a != x).nth(1);
     if opzione("--esporta") {
         let esito = motore::config(&dir).map(|c| motore::esporta(&c)).and_then(|j| match dopo("--esporta") {
-            Some(f) => fs::write(&f, j).map(|_| eprintln!("Salvato {f}")).map_err(|e| e.to_string()),
+            Some(f) => fs::write(&f, j).map(|_| eprintln!("{}", tr!("Salvato {file}", file = f))).map_err(|e| e.to_string()),
             None => {
                 println!("{j}");
                 Ok(())
@@ -64,11 +87,11 @@ fn main() {
         return;
     }
     if opzione("--importa") {
-        let esito = dopo("--importa").ok_or_else(|| "uso: radar --importa file.json".to_string()).and_then(|f| fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))).and_then(|t| {
+        let esito = dopo("--importa").ok_or_else(|| tr!("uso: radar --importa file.json").to_string()).and_then(|f| fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))).and_then(|t| {
             let mut c = motore::config(&dir)?;
             let (nf, np) = motore::importa(&mut c, &t)?;
             motore::salva_config(&dir, &c)?;
-            println!("Aggiunte {nf} fonti e {np} parole.");
+            println!("{}", tr!("Aggiunte {f} fonti e {p} parole.", f = nf, p = np));
             Ok(())
         });
         if let Err(e) = esito {
@@ -88,20 +111,35 @@ fn main() {
 }
 
 /// Un giro, poi dorme fino al prossimo. Rilegge fonti.toml ogni volta: le modifiche valgono senza riavviare.
+/// Una volta al giorno guarda se c'è una versione nuova e, se gli aggiornamenti sono accesi, la installa e riparte.
 fn servizio(dir: &Path) -> ! {
-    println!("Radar in servizio, dati in {}", dir.display());
+    println!("{}", tr!("Radar in servizio, dati in {dir}", dir = dir.display()));
+    let mut prossimo_controllo = 0;
     loop {
         let cfg = motore::config(dir);
+        if cfg.as_ref().is_ok_and(|c| c.aggiornamenti) && motore::adesso() >= prossimo_controllo {
+            prossimo_controllo = motore::adesso() + 86_400;
+            if let Ok(Some(n)) = aggiorna::controlla() {
+                match aggiorna::installa(&n) {
+                    Ok(p) => {
+                        println!("{}", tr!("Aggiornato alla {v}: riparto.", v = n.numero));
+                        aggiorna::riavvia(&p);
+                    }
+                    Err(e) => eprintln!("{}", tr!("Aggiornamento non riuscito: {e}", e = e)),
+                }
+            }
+        }
         match motore::giro(dir, motore::carica(dir)) {
             Ok(st) => {
                 let nuove = st.voci.values().filter(|v| v.visto == st.ultimo_giro.unwrap_or_default()).count();
                 let rotte = st.fonti.values().filter(|s| s.errore.is_some()).count();
-                println!("Giro fatto: {nuove} notizie nuove, {} falle note, {rotte} fonti non rispondono.", st.falle.len());
+                println!("{}", tr!("Giro fatto: {nuove} notizie nuove, {falle} falle note, {rotte} fonti non rispondono.", nuove = nuove, falle = st.falle.len(), rotte = rotte));
                 if let Some(e) = st.errore_webhook {
                     eprintln!("{e}");
                 }
             }
-            Err(e) => eprintln!("Giro non riuscito: {e}"),
+            Err(e) => eprintln!("{}", tr!("Giro non riuscito: {e}", e = e)),
+
         }
         let ogni = cfg.map(|c| c.ogni()).unwrap_or(3600);
         std::thread::sleep(Duration::from_secs(ogni as u64));

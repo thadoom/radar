@@ -1,0 +1,57 @@
+# A ogni release pubblicata compila Radar per Windows e Linux e attacca gli eseguibili alla release.
+# I nomi dei file sono quelli che cerca l'aggiornamento automatico (src/aggiorna.rs, nome_file).
+name: release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag della release a cui attaccare gli eseguibili
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev
+      - run: cargo test --locked
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            flags: ""
+            out: target/release/radar.exe
+            name: Radar.exe
+          - os: ubuntu-latest
+            flags: ""
+            out: target/release/radar
+            name: radar-linux-x86_64
+          - os: ubuntu-latest
+            flags: --no-default-features
+            out: target/release/radar
+            name: radar-servizio-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux' && matrix.flags == ''
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev
+      - run: cargo build --release --locked ${{ matrix.flags }}
+      - name: Attacca alla release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          cp "${{ matrix.out }}" "${{ matrix.name }}"
+          gh release upload "$TAG" "${{ matrix.name }}" --clobber

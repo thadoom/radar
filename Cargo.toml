@@ -1,6 +1,6 @@
 [package]
 name = "radar"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Un giornale personale da desktop per i tuoi feed, con allerta per parole e controllo delle falle nei lockfile (OSV)"
 license = "MIT"

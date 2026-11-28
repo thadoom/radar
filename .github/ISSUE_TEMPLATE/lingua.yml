@@ -1,0 +1,31 @@
+name: Add or fix a language
+description: Offer a translation of Radar, or report a wrong one
+title: "Language: "
+labels: [translation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! The template with every text is [`lang/en.toml`](../blob/main/lang/en.toml), and [TRANSLATING.md](../blob/main/TRANSLATING.md) explains how to try your file without recompiling.
+        A pull request with `lang/xx.toml` is the quickest way in; if you'd rather not, attach the file here.
+  - type: input
+    id: lingua
+    attributes:
+      label: Language and code
+      placeholder: Deutsch (de)
+    validations:
+      required: true
+  - type: dropdown
+    id: cosa
+    attributes:
+      label: What is it?
+      options:
+        - A new language (file attached or pull request)
+        - A wrong or missing translation
+    validations:
+      required: true
+  - type: textarea
+    id: dettagli
+    attributes:
+      label: Details
+      description: Attach the .toml file, or quote the line that is wrong and what it should say.

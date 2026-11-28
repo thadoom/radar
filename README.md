@@ -6,7 +6,7 @@ Radar legge i feed RSS e Atom che scegli, ti dice quali notizie ti riguardano da
 
 ![Radar: in cima le tre notizie da guardare subito, con il livello e il motivo; sotto il resto per sezione](docs/radar.png)
 
-*In English: a desktop and headless reader for RSS/Atom feeds that ranks every item as urgent, important or normal based on your keywords, and pushes formatted alerts to Discord, Slack, ntfy or any webhook. The interface is in Italian.*
+**[English README](README.en.md)** · L'interfaccia è in italiano e in inglese; un'altra lingua è un file da tradurre, vedi [TRANSLATING.md](TRANSLATING.md).
 
 L'ho scritto per stare dietro ad avvisi di sicurezza, release e disservizi dei fornitori senza aprire venti siti al giorno, e senza perdere la falla che tocca proprio il mio server in mezzo a cento che non mi riguardano.
 
@@ -29,7 +29,19 @@ Le parole decidono cosa ti riguarda, i segnali quanto pesa. Una notizia sulla si
 
 Scarica `Radar.exe` dall'ultima [release](../../releases) e aprilo. Al primo avvio è vuoto: le fonti si aggiungono da **Fonti e impostazioni**, oppure trascinando sulla finestra un file di configurazione che qualcuno ti ha passato.
 
+Su Linux con lo schermo c'è `radar-linux-x86_64` nella stessa release.
+
 ### Server Linux, senza schermo
+
+Il modo più corto è scaricare l'eseguibile già pronto:
+
+```sh
+curl -Lo ~/.local/bin/radar https://github.com/thadoom/radar/releases/latest/download/radar-servizio-linux-x86_64
+chmod +x ~/.local/bin/radar
+radar --servizio
+```
+
+Per averlo come servizio systemd che parte da solo, compilalo con lo script:
 
 ```sh
 git clone https://github.com/thadoom/radar
@@ -59,7 +71,8 @@ Su Linux e macOS la finestra usa i caratteri di serie della libreria grafica, su
 ## La finestra
 
 - **Da leggere** apre con una frase sullo stato ("3 cose da guardare subito."), poi le urgenti e le importanti, poi il resto per sezione. Se non c'è niente di nuovo che pesa, mostra le importanti della settimana già lette.
-- Passando sopra una notizia compaiono le azioni: apri, copia il link, segna letta. Il clic sulla riga apre l'articolo.
+- Passando sopra una notizia compaiono le azioni: apri, copia il link, segna letta e **meno notizie così**. L'ultima apre un menu per togliere la parola che l'ha fatta salire, tenere da quella fonte solo le notizie con le tue parole, o mettere la fonte in pausa. Il clic sulla riga apre l'articolo.
+- Una fonte che risponde ma non pubblica da più di 60 giorni compare in alto come "ferma da mesi": spesso è un feed spostato senza preavviso.
 - **Da sistemare** raccoglie le notizie importanti e le falle gravi nei tuoi progetti; **Falle nelle dipendenze** ha il dettaglio pacchetto per pacchetto, con la versione minima che corregge e un bottone che copia le istruzioni per aggiornare.
 - Il logo in alto a sinistra è un piccolo radar: la lancetta gira mentre legge le fonti, e da fermo un arco mostra quanto manca al prossimo controllo.
 
@@ -85,6 +98,8 @@ In **Fonti e impostazioni** incolli un webhook e scegli cosa mandare: solo urgen
 - **ntfy** (un indirizzo con "ntfy", anche su un server tuo): una notifica sul telefono, con priorità massima se c'è un'urgente.
 - **Qualsiasi altro indirizzo**: un POST JSON con `text` in Markdown (va bene per Mattermost e Rocket.Chat) e l'elenco `avvisi` con livello, titolo, link, fonte e motivo, per i tuoi script.
 
+Il **riassunto quotidiano**, se lo accendi, arriva una volta al giorno all'ora scelta (7, 8, 9 o 18): un messaggio solo con quante notizie sono arrivate in 24 ore, quante importanti e le cinque che non hai ancora letto.
+
 Arrivano solo le notizie nuove. Al primo avvio, e alla prima lettura di una fonte appena aggiunta, quello che c'è già conta come arretrato e non parte niente. Se il webhook non risponde, gli avvisi restano in coda e si riprovano al controllo dopo; l'errore si vede in Impostazioni e nel log. La variabile `RADAR_WEBHOOK`, se c'è, vince sul campo delle impostazioni.
 
 ## Configurazione
@@ -95,6 +110,9 @@ Tutto si cambia dalla finestra, ma `fonti.toml` si può anche scrivere a mano:
 ogni_minuti = 30        # 15, 30, 60 (se manca), 180 o un numero tuo, minimo 5
 webhook = "https://discord.com/api/webhooks/..."
 avvisa = "importante"   # "urgente", "importante" (se manca) o "tutto"
+riassunto = "08:00"     # riassunto quotidiano al webhook; senza, niente riassunto
+lingua = "en"           # "it", "en" o una lingua tua in lingue/; senza, quella del sistema
+aggiornamenti = false   # non controllare le versioni nuove (se manca: si controlla)
 parole = ["nginx", "openssl", "postgresql", "linux kernel"]
 
 [[fonte]]
@@ -140,6 +158,10 @@ radar --importa radar-fonti.json
 
 In `%APPDATA%\Radar` su Windows, in `~/.config/radar` altrove: `fonti.toml` per la configurazione e `stato.json` per le notizie degli ultimi 30 giorni e cosa hai già letto. Per un'altra cartella: `radar C:\percorso\cartella` oppure la variabile `RADAR_DIR`.
 
+### Aggiornamenti
+
+Una volta al giorno Radar chiede a GitHub qual è l'ultima release (una sola richiesta a `api.github.com`, senza dati tuoi). Se ce n'è una più nuova, in alto compare "Versione X disponibile": un clic scarica l'eseguibile, lo mette al posto di quello in uso e riavvia. Come servizio su Linux si aggiorna e riparte da solo. `radar --aggiorna` fa lo stesso a mano, e `aggiornamenti = false` lo spegne.
+
 ### Controllo a finestra chiusa su Windows
 
 `radar.exe --giro` fa un controllo e si chiude. Per farlo ogni ora con l'Utilità di pianificazione:
@@ -155,6 +177,7 @@ schtasks /Create /TN "Radar" /SC HOURLY /F /TR "C:\percorso\Radar.exe --giro"
 - Se la finestra e il servizio girano sulla stessa cartella e salvano nello stesso istante, vince l'ultimo e qualche notizia può tornare "da leggere".
 - Se un invio a Discord su più messaggi si ferma a metà, al tentativo dopo i primi messaggi possono arrivare due volte.
 - Nessuna sincronizzazione tra più computer, a parte esportare e importare la configurazione.
+- L'aggiornamento automatico si fida di HTTPS e di GitHub: l'eseguibile scaricato non ha una firma da controllare. Per macOS non c'è un eseguibile pronto, si compila da sorgente.
 
 ## Sviluppo
 
@@ -168,7 +191,12 @@ cargo clippy --all-targets
 | `src/motore.rs` | legge fonti e lockfile, decide il livello, tiene lo stato |
 | `src/avvisi.rs` | impagina e manda gli avvisi per Discord, Slack, ntfy e JSON |
 | `src/finestra.rs` | la finestra ([egui](https://github.com/emilk/egui), icone [Phosphor](https://phosphoricons.com)) |
+| `src/lingua.rs` | le lingue: `tr!("testo italiano")` cerca la traduzione in `lang/xx.toml` |
+| `src/aggiorna.rs` | controlla l'ultima release e sostituisce l'eseguibile |
 | `src/main.rs` | sceglie tra finestra, `--giro`, `--servizio` e le altre opzioni |
+
+`cargo test` controlla anche che `lang/en.toml` traduca ogni testo del codice. A ogni release pubblicata, GitHub Actions compila gli eseguibili per Windows e Linux e li attacca alla release.
+
 
 ## Licenza
 

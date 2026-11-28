@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 use std::{env, fs};
 
-use crate::avvisi::{Avviso, manda};
+use crate::avvisi::{Avviso, manda, riepilogo};
 
 const UA: &str = concat!("radar/", env!("CARGO_PKG_VERSION"), " (lettore di feed personale, poche richieste all'ora)");
 pub const GIORNI_MEMORIA: i64 = 30;
@@ -28,6 +28,15 @@ pub struct Config {
     /// Cosa mandare al webhook: "urgente", "importante" (se vuoto) o "tutto".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub avvisa: String,
+    /// Ora del riassunto quotidiano al webhook, "08:00". Vuoto = niente riassunto.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub riassunto: String,
+    /// Lingua dell'interfaccia e degli avvisi ("it", "en", ...). Vuoto = quella del sistema.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lingua: String,
+    /// false = non controllare se esce una versione nuova di Radar.
+    #[serde(default = "vero", skip_serializing_if = "Clone::clone")]
+    pub aggiornamenti: bool,
     /// Parole che rendono importante un post di una fonte con l'allerta accesa.
     #[serde(default, alias = "stack")]
     pub parole: Vec<String>,
@@ -52,6 +61,11 @@ impl Config {
         }
     }
 
+    /// L'ora del riassunto, se è scritta bene ("8:00" o "08:00").
+    pub fn ora_riassunto(&self) -> Option<chrono::NaiveTime> {
+        chrono::NaiveTime::parse_from_str(self.riassunto.trim(), "%H:%M").ok()
+    }
+
     /// RADAR_WEBHOOK se c'è, altrimenti quello di fonti.toml.
     pub fn webhook(&self) -> Option<String> {
         env::var("RADAR_WEBHOOK").ok().filter(|u| !u.trim().is_empty()).or_else(|| Some(self.webhook.clone()).filter(|u| !u.trim().is_empty()))
@@ -71,8 +85,8 @@ pub struct Dip {
 /// Il lockfile come sta nel ramo indicato. Prima aggiorna il ramo remoto (fetch non tocca i file di lavoro).
 fn da_git(lockfile: &str, ramo: &str) -> Result<String, String> {
     let p = Path::new(lockfile);
-    let dir = p.parent().ok_or("percorso senza cartella")?;
-    let file = p.file_name().and_then(|f| f.to_str()).ok_or("percorso senza file")?;
+    let dir = p.parent().ok_or(tr!("percorso senza cartella"))?;
+    let file = p.file_name().and_then(|f| f.to_str()).ok_or(tr!("percorso senza file"))?;
     let git = |args: &[&str]| {
         let mut c = std::process::Command::new("git");
         c.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
@@ -83,7 +97,7 @@ fn da_git(lockfile: &str, ramo: &str) -> Result<String, String> {
     if let Some((remoto, nome)) = ramo.split_once('/') {
         let _ = git(&["fetch", "--quiet", remoto, nome]); // offline va bene: si usa l'ultimo ramo scaricato
     }
-    let out = git(&["show", &format!("{ramo}:./{file}")]).map_err(|e| format!("git non trovato ({e})"))?;
+    let out = git(&["show", &format!("{ramo}:./{file}")]).map_err(|e| tr!("git non trovato ({e})", e = e))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -163,6 +177,9 @@ pub struct Stato {
     /// Avvisi che il webhook non ha ancora accettato: si riprovano al giro dopo.
     #[serde(default)]
     pub da_mandare: Vec<Avviso>,
+    /// Giorno (AAAA-MM-GG, ora locale) dell'ultimo riassunto mandato.
+    #[serde(default)]
+    pub riassunto_del: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -203,6 +220,20 @@ pub struct Salute {
     pub ok: Option<i64>,
     pub errore: Option<String>,
     pub voci: usize,
+    /// Data del post più recente che il feed contiene: se è vecchia, la fonte risponde ma non pubblica più.
+    #[serde(default)]
+    pub ultima: Option<i64>,
+}
+
+/// Dopo quanti giorni senza post una fonte che risponde si considera ferma.
+pub const GIORNI_FERMA: i64 = 60;
+
+impl Salute {
+    /// Giorni dall'ultimo post, se sono più di GIORNI_FERMA.
+    pub fn ferma(&self) -> Option<i64> {
+        let giorni = (adesso() - self.ultima?) / 86_400;
+        (self.errore.is_none() && giorni > GIORNI_FERMA).then_some(giorni)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -245,7 +276,7 @@ pub fn config(dir: &Path) -> Result<Config, String> {
 
 pub fn salva_config(dir: &Path, cfg: &Config) -> Result<(), String> {
     let testo = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(dir.join("fonti.toml"), format!("# Fonti, parole e progetti di Radar. Si cambiano dalla finestra (Impostazioni) o qui a mano.\n\n{testo}"))
+    fs::write(dir.join("fonti.toml"), format!("# {}\n\n{testo}", tr!("Fonti, parole e progetti di Radar. Si cambiano dalla finestra (Impostazioni) o qui a mano.")))
         .map_err(|e| format!("fonti.toml: {e}"))
 }
 
@@ -281,6 +312,7 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
                 salute.ok = Some(ora);
                 salute.errore = None;
                 salute.voci = items.len();
+                salute.ultima = items.iter().filter_map(|i| i.data).map(|d| d.timestamp()).max();
                 for it in items {
                     let testo = format!("{} {}", it.titolo, it.testo);
                     if (!f.solo_se.is_empty() && parole(&f.solo_se, &testo).is_empty()) || !parole(&f.escludi, &testo).is_empty() {
@@ -297,7 +329,7 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
                             titolo: it.titolo.clone(),
                             link: it.link.clone(),
                             fonte: f.nome.clone(),
-                            perche: tocca.iter().chain(&segnali).cloned().collect(),
+                            perche: tocca.iter().cloned().chain(segnali.iter().map(|s| tr_segnale(s))).collect(),
                             testo: it.testo.clone(),
                         });
                     }
@@ -330,8 +362,8 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
             _ => 2,
         };
         if st.falle_viste.insert(chiave) && !primo && livello <= soglia {
-            let mut perche = vec![format!("gravità {}", f.gravita.to_lowercase())];
-            perche.extend(f.fix.as_ref().map(|x| format!("aggiorna a {x}")));
+            let mut perche = vec![tr!("gravità {g}", g = f.gravita.to_lowercase())];
+            perche.extend(f.fix.as_ref().map(|x| tr!("aggiorna a {v}", v = x)));
             avvisi.push(Avviso {
                 livello,
                 titolo: format!("{} {}: {}", f.pacchetto, f.versione, f.titolo),
@@ -356,14 +388,63 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
         if !st.da_mandare.is_empty() {
             st.da_mandare.sort_by_key(|a| a.livello);
             // un webhook che non risponde non ferma il giro: l'errore si vede in Impostazioni
-            st.errore_webhook = manda(&agent, &url, &st.da_mandare).err();
+            let titolo = format!("Radar: {}", riepilogo(&st.da_mandare));
+            st.errore_webhook = manda(&agent, &url, &titolo, &st.da_mandare).err();
             if st.errore_webhook.is_none() {
                 st.da_mandare.clear();
             }
         }
     }
+    if let (Some(url), Some(alle)) = (cfg.webhook(), cfg.ora_riassunto()) {
+        let adesso_qui = chrono::Local::now();
+        let oggi = adesso_qui.format("%Y-%m-%d").to_string();
+        if !primo && adesso_qui.time() >= alle && st.riassunto_del.as_deref() != Some(&oggi) {
+            let (titolo, lista) = riassunto(&st, ora);
+            match manda(&agent, &url, &titolo, &lista) {
+                Ok(()) => st.riassunto_del = Some(oggi),
+                Err(e) => st.errore_webhook = Some(e),
+            }
+        }
+    }
     salva(dir, &st)?;
     Ok(st)
+}
+
+/// Il riassunto delle ultime 24 ore: una frase con i numeri e le cose che pesano ancora da leggere (al massimo 5).
+pub fn riassunto(st: &Stato, ora: i64) -> (String, Vec<Avviso>) {
+    let recenti: Vec<&Voce> = st.voci.values().filter(|v| ora - v.visto < 86_400 && !v.rumore).collect();
+    // solo quelle ancora da leggere: le arretrate di una fonte nuova sono già lette e non devono gonfiare i numeri
+    let importanti = recenti.iter().filter(|v| v.prio <= 1 && !v.letto).count();
+    let da_leggere = recenti.iter().filter(|v| !v.letto).count();
+    let gravi = st.falle.iter().filter(|f| grave(&f.gravita)).count();
+    let mut lista: Vec<&&Voce> = recenti.iter().filter(|v| v.prio <= 1 && !v.letto).collect();
+    lista.sort_by_key(|v| (v.prio, std::cmp::Reverse(v.visto)));
+    let lista: Vec<Avviso> = lista
+        .into_iter()
+        .take(5)
+        .map(|v| Avviso { livello: v.prio, titolo: v.titolo.clone(), link: v.link.clone(), fonte: v.fonte.clone(), perche: v.tocca.iter().chain(&v.segnali).map(|s| tr_segnale(s)).collect(), testo: v.testo.clone() })
+        .collect();
+    let mut titolo = match importanti {
+        0 => tr!("Riassunto di oggi: niente di importante, {n} notizie da leggere", n = da_leggere),
+        1 => tr!("Riassunto di oggi: 1 notizia importante, {n} da leggere", n = da_leggere),
+        i => tr!("Riassunto di oggi: {i} notizie importanti, {n} da leggere", i = i, n = da_leggere),
+    };
+    if gravi > 0 {
+        titolo.push_str(&tr!(", {g} falle gravi nei progetti", g = gravi));
+    }
+    (titolo, lista)
+}
+
+/// Il nome di un segnale nella lingua scelta (i segnali si salvano in italiano).
+pub fn tr_segnale(s: &str) -> String {
+    match s {
+        "sfruttata" => tr!("sfruttata").into(),
+        "breaking" => tr!("breaking").into(),
+        "fine supporto" => tr!("fine supporto").into(),
+        "sicurezza" => tr!("sicurezza").into(),
+        "disservizio" => tr!("disservizio").into(),
+        altro => altro.into(),
+    }
 }
 
 /// Le tue parole trovate, i segnali e il livello di un testo di quella fonte.
@@ -410,7 +491,7 @@ pub fn importa(cfg: &mut Config, testo: &str) -> Result<(usize, usize), String> 
         Ok(p) => p,
         Err(e_json) => match toml::from_str::<Config>(testo) {
             Ok(c) if !c.fonte.is_empty() || !c.parole.is_empty() => Pacco { radar: 1, parole: c.parole, fonti: c.fonte },
-            _ => return Err(format!("non è una configurazione di Radar ({e_json})")),
+            _ => return Err(tr!("non è una configurazione di Radar ({e})", e = e_json)),
         },
     };
     let mut fonti = 0;
@@ -485,7 +566,7 @@ fn leggi(agent: &ureq::Agent, f: &Fonte) -> Result<Vec<Item>, String> {
     if f.tipo == "kev" {
         return kev(&corpo);
     }
-    let feed = feed_rs::parser::parse(&corpo[..]).map_err(|e| format!("feed non leggibile: {e}"))?;
+    let feed = feed_rs::parser::parse(&corpo[..]).map_err(|e| tr!("feed non leggibile: {e}", e = e))?;
     Ok(feed
         .entries
         .into_iter()
@@ -502,12 +583,12 @@ fn leggi(agent: &ureq::Agent, f: &Fonte) -> Result<Vec<Item>, String> {
 
 /// Catalogo CISA KEV: solo le voci aggiunte negli ultimi 30 giorni.
 fn kev(corpo: &[u8]) -> Result<Vec<Item>, String> {
-    let v: Value = serde_json::from_slice(corpo).map_err(|e| format!("KEV non leggibile: {e}"))?;
+    let v: Value = serde_json::from_slice(corpo).map_err(|e| tr!("KEV non leggibile: {e}", e = e))?;
     let da = (Utc::now() - chrono::Duration::days(GIORNI_MEMORIA)).format("%Y-%m-%d").to_string();
     let s = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_string();
     Ok(v["vulnerabilities"]
         .as_array()
-        .ok_or("KEV senza vulnerabilities")?
+        .ok_or(tr!("KEV senza vulnerabilities"))?
         .iter()
         .filter(|x| s(x, "dateAdded") >= da)
         .map(|x| Item {
@@ -515,7 +596,7 @@ fn kev(corpo: &[u8]) -> Result<Vec<Item>, String> {
             titolo: format!("{} {} {}: {}", s(x, "cveID"), s(x, "vendorProject"), s(x, "product"), s(x, "vulnerabilityName")),
             link: format!("https://nvd.nist.gov/vuln/detail/{}", s(x, "cveID")),
             data: DateTime::parse_from_rfc3339(&format!("{}T00:00:00Z", s(x, "dateAdded"))).ok().map(|d| d.to_utc()),
-            testo: format!("{} Azione: {}", s(x, "shortDescription"), s(x, "requiredAction")),
+            testo: format!("{} {} {}", s(x, "shortDescription"), tr!("Azione:"), s(x, "requiredAction")),
         })
         .collect())
 }
@@ -629,13 +710,13 @@ fn dipendenze(agent: &ureq::Agent, cfg: &Config) -> (Vec<Falla>, Vec<String>) {
         let testo = match testo {
             Ok(t) => t,
             Err(e) => {
-                errori.push(format!("{}: {} non leggibile ({e})", d.nome, d.lockfile));
+                errori.push(tr!("{nome}: {file} non leggibile ({e})", nome = d.nome, file = d.lockfile, e = e));
                 continue;
             }
         };
         let pacchetti: Vec<_> = if d.lockfile.ends_with("pnpm-lock.yaml") { pnpm(&testo) } else { npm(&testo) }.into_iter().collect();
         if pacchetti.is_empty() {
-            errori.push(format!("{}: nessun pacchetto trovato in {}", d.nome, d.lockfile));
+            errori.push(tr!("{nome}: nessun pacchetto trovato in {file}", nome = d.nome, file = d.lockfile));
             continue;
         }
         let cartella = Path::new(&d.lockfile).parent().map(|p| p.display().to_string()).unwrap_or_default();
@@ -650,7 +731,7 @@ fn dipendenze(agent: &ureq::Agent, cfg: &Config) -> (Vec<Falla>, Vec<String>) {
             let risposta = match risposta {
                 Ok(r) => r,
                 Err(e) => {
-                    errori.push(format!("{}: OSV non risponde ({e})", d.nome));
+                    errori.push(tr!("{nome}: OSV non risponde ({e})", nome = d.nome, e = e));
                     break;
                 }
             };
@@ -727,10 +808,12 @@ pub fn testi_correzione(falle: &[Falla]) -> Vec<(String, String)> {
             let elenco: Vec<String> = pacchetti.iter().map(|(p, v)| format!("{p} >= {v}")).collect();
             (
                 repo.to_string(),
-                format!(
-                    "Nel repo {cartella} porta questi pacchetti almeno alla versione indicata: {}. Se sono dipendenze indirette usa overrides (pnpm.overrides o overrides di npm). Poi typecheck, test e build, e apri un PR. Non fare il merge.",
-                    elenco.join(", ")
+                tr!(
+                    "Nel repo {cartella} porta questi pacchetti almeno alla versione indicata: {elenco}. Se sono dipendenze indirette usa overrides (pnpm.overrides o overrides di npm). Poi typecheck, test e build, e apri un PR. Non fare il merge.",
+                    cartella = cartella,
+                    elenco = elenco.join(", ")
                 ),
+
             )
         })
         .collect()
@@ -859,6 +942,24 @@ mod test {
         let _ = fs::remove_dir_all(&dir);
         assert!(st.errore_webhook.is_some());
         assert_eq!(st.da_mandare.len(), 1, "l'avviso non mandato si riprova al giro dopo");
+    }
+
+    #[test]
+    fn riassunto_e_fonti_ferme() {
+        let ora = adesso();
+        let voce = |prio: u8, letto: bool, visto: i64| Voce { fonte: "f".into(), area: "s".into(), titolo: format!("t{prio}{letto}"), link: String::new(), data: None, visto, prio, tocca: vec![], testo: String::new(), letto, rumore: false, segnali: vec!["sicurezza".into()] };
+        let mut st = Stato::default();
+        st.voci.insert("a".into(), voce(1, false, ora - 3600));
+        st.voci.insert("b".into(), voce(1, true, ora - 3600)); // importante ma già letta: conta, non va in lista
+        st.voci.insert("c".into(), voce(2, false, ora - 3600));
+        st.voci.insert("d".into(), voce(0, false, ora - 3 * 86_400)); // di tre giorni fa: fuori dal riassunto
+        let (titolo, lista) = riassunto(&st, ora);
+        assert_eq!(titolo, "Riassunto di oggi: 1 notizia importante, 2 da leggere");
+        assert_eq!(lista.len(), 1);
+        let ferma = Salute { ok: Some(ora), errore: None, voci: 3, ultima: Some(ora - 100 * 86_400) };
+        assert_eq!(ferma.ferma(), Some(100));
+        assert_eq!(Salute { ultima: Some(ora - 86_400), ..ferma.clone() }.ferma(), None);
+        assert_eq!(Salute { errore: Some("x".into()), ..ferma }.ferma(), None, "una fonte rotta non è ferma: è rotta");
     }
 
     #[test]
