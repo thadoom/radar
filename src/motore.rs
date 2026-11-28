@@ -9,12 +9,25 @@ use std::path::Path;
 use std::time::Duration;
 use std::{env, fs};
 
+use crate::avvisi::{Avviso, manda};
+
 const UA: &str = concat!("radar/", env!("CARGO_PKG_VERSION"), " (lettore di feed personale, poche richieste all'ora)");
 pub const GIORNI_MEMORIA: i64 = 30;
+const MAX_CODA: usize = 100;
+
 
 /// Quello che l'utente sceglie di seguire. Parte vuoto: si riempie dalla finestra o a mano in fonti.toml.
 #[derive(Deserialize, Serialize, Default, Clone)]
 pub struct Config {
+    /// Minuti tra un controllo e l'altro, a finestra aperta e con --servizio. 0 = 60.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub ogni_minuti: u32,
+    /// Dove mandare gli avvisi: webhook di Discord, Slack, ntfy o qualsiasi indirizzo che accetta JSON. RADAR_WEBHOOK vince.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub webhook: String,
+    /// Cosa mandare al webhook: "urgente", "importante" (se vuoto) o "tutto".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub avvisa: String,
     /// Parole che rendono importante un post di una fonte con l'allerta accesa.
     #[serde(default, alias = "stack")]
     pub parole: Vec<String>,
@@ -22,6 +35,27 @@ pub struct Config {
     pub dipendenze: Vec<Dip>,
     #[serde(default)]
     pub fonte: Vec<Fonte>,
+}
+
+impl Config {
+    /// Secondi tra un controllo e l'altro, mai meno di 5 minuti per non martellare le fonti.
+    pub fn ogni(&self) -> i64 {
+        if self.ogni_minuti == 0 { 3600 } else { i64::from(self.ogni_minuti.max(5)) * 60 }
+    }
+
+    /// Livello più basso che va al webhook: 0 urgente, 1 importante, 2 tutto.
+    pub fn soglia(&self) -> u8 {
+        match self.avvisa.as_str() {
+            "urgente" => 0,
+            "tutto" => 2,
+            _ => 1,
+        }
+    }
+
+    /// RADAR_WEBHOOK se c'è, altrimenti quello di fonti.toml.
+    pub fn webhook(&self) -> Option<String> {
+        env::var("RADAR_WEBHOOK").ok().filter(|u| !u.trim().is_empty()).or_else(|| Some(self.webhook.clone()).filter(|u| !u.trim().is_empty()))
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -90,6 +124,9 @@ fn vero() -> bool {
 fn falso(b: &bool) -> bool {
     !*b
 }
+fn zero(n: &u32) -> bool {
+    *n == 0
+}
 
 impl Fonte {
     pub fn nuova(nome: &str, url: &str, sezione: &str, allerta: bool) -> Self {
@@ -120,6 +157,12 @@ pub struct Stato {
     pub falle: Vec<Falla>,
     #[serde(default)]
     pub errori_dip: Vec<String>,
+    /// L'ultimo invio al webhook non riuscito, da mostrare in Impostazioni.
+    #[serde(default)]
+    pub errore_webhook: Option<String>,
+    /// Avvisi che il webhook non ha ancora accettato: si riprovano al giro dopo.
+    #[serde(default)]
+    pub da_mandare: Vec<Avviso>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -139,6 +182,9 @@ pub struct Voce {
     /// Fonte con l'allerta ma nessuna delle parole: resta consultabile, fuori dalla prima pagina.
     #[serde(default)]
     pub rumore: bool,
+    /// Perché pesa anche senza le tue parole: "sfruttata", "breaking", "fine supporto", "sicurezza", "disservizio".
+    #[serde(default)]
+    pub segnali: Vec<String>,
 }
 
 impl Voce {
@@ -219,11 +265,13 @@ pub fn grave(g: &str) -> bool {
 /// Un giro completo: fonti, falle, avvisi. Parte dallo stato che riceve (così i "letto" restano) e lo salva.
 pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
     let cfg = config(dir)?;
+    riclassifica(&cfg, &mut st);
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(40))).build().into();
     let ora = adesso();
     // Al primo giro, e alla prima lettura di una fonte nuova, quello che c'è è arretrato: già letto e niente avvisi.
     let primo = !st.avviato;
-    let mut urgenti: Vec<String> = vec![];
+    let soglia = cfg.soglia();
+    let mut avvisi: Vec<Avviso> = vec![];
 
     for f in cfg.fonte.iter().filter(|f| f.attiva) {
         let nuova = primo || st.fonti.get(&f.nome).and_then(|s| s.ok).is_none();
@@ -242,10 +290,16 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
                     if st.voci.contains_key(&chiave) {
                         continue;
                     }
-                    let tocca = parole(&cfg.parole, &testo);
-                    let prio = priorita(f, !tocca.is_empty());
-                    if !nuova && prio <= 1 {
-                        urgenti.push(format!("[{}] {} {}", f.nome, it.titolo, it.link));
+                    let (tocca, segnali, prio) = classifica(&cfg, f, &testo);
+                    if !nuova && prio <= soglia {
+                        avvisi.push(Avviso {
+                            livello: prio,
+                            titolo: it.titolo.clone(),
+                            link: it.link.clone(),
+                            fonte: f.nome.clone(),
+                            perche: tocca.iter().chain(&segnali).cloned().collect(),
+                            testo: it.testo.clone(),
+                        });
                     }
                     st.voci.insert(chiave, Voce {
                         fonte: f.nome.clone(),
@@ -257,6 +311,7 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
                         prio,
                         rumore: f.allerta && tocca.is_empty(),
                         tocca,
+                        segnali,
                         testo: it.testo,
                         letto: nuova,
                     });
@@ -269,8 +324,22 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
     let (falle, errori_dip) = dipendenze(&agent, &cfg);
     for f in &falle {
         let chiave = format!("{}|{}|{}", f.repo, f.pacchetto, f.id);
-        if st.falle_viste.insert(chiave) && !primo && grave(&f.gravita) {
-            urgenti.push(format!("[{}] {} {}: {} ({})", f.repo, f.pacchetto, f.versione, f.titolo, f.id));
+        let livello = match f.gravita.as_str() {
+            "CRITICAL" => 0,
+            g if grave(g) => 1,
+            _ => 2,
+        };
+        if st.falle_viste.insert(chiave) && !primo && livello <= soglia {
+            let mut perche = vec![format!("gravità {}", f.gravita.to_lowercase())];
+            perche.extend(f.fix.as_ref().map(|x| format!("aggiorna a {x}")));
+            avvisi.push(Avviso {
+                livello,
+                titolo: format!("{} {}: {}", f.pacchetto, f.versione, f.titolo),
+                link: format!("https://osv.dev/vulnerability/{}", f.id),
+                fonte: f.repo.clone(),
+                perche,
+                testo: String::new(),
+            });
         }
     }
     st.falle = falle;
@@ -278,37 +347,131 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
     st.avviato = true;
     st.ultimo_giro = Some(ora);
     st.voci.retain(|_, v| ora - v.visto < GIORNI_MEMORIA * 86_400);
-    salva(dir, &st)?;
-
-    if let (false, Ok(url)) = (urgenti.is_empty(), env::var("RADAR_WEBHOOK")) {
-        let mut testo = format!("Radar, da guardare subito ({}):\n{}", urgenti.len(), urgenti.join("\n"));
-        testo.truncate(1900);
-        let _ = agent.post(&url).send_json(json!({ "content": testo })); // un webhook che non risponde non deve fermare il giro
+    // Gli avvisi restano in coda finché il webhook non li accetta: Discord giù per un'ora non fa perdere niente.
+    // Se un invio a più messaggi si ferma a metà, al giro dopo i primi possono arrivare due volte: meglio di perderli.
+    if let Some(url) = cfg.webhook() {
+        st.da_mandare.extend(avvisi);
+        let tolti = st.da_mandare.len().saturating_sub(MAX_CODA);
+        st.da_mandare.drain(..tolti); // webhook rotto da giorni: si tengono i più recenti
+        if !st.da_mandare.is_empty() {
+            st.da_mandare.sort_by_key(|a| a.livello);
+            // un webhook che non risponde non ferma il giro: l'errore si vede in Impostazioni
+            st.errore_webhook = manda(&agent, &url, &st.da_mandare).err();
+            if st.errore_webhook.is_none() {
+                st.da_mandare.clear();
+            }
+        }
     }
+    salva(dir, &st)?;
     Ok(st)
 }
 
-/// KEV con una parola = urgente; allerta con una parola = importante; allerta senza = in secondo piano.
-fn priorita(f: &Fonte, tocca: bool) -> u8 {
-    match (f.allerta, f.tipo == "kev", tocca) {
-        (true, true, true) => 0,
-        (true, _, true) => 1,
-        (true, _, false) => 3,
+/// Le tue parole trovate, i segnali e il livello di un testo di quella fonte.
+fn classifica(cfg: &Config, f: &Fonte, testo: &str) -> (Vec<String>, Vec<String>, u8) {
+    let tocca = parole(&cfg.parole, testo);
+    let mut segnali = segnali(testo);
+    if f.tipo == "kev" && !segnali.iter().any(|s| s == "sfruttata") {
+        segnali.insert(0, "sfruttata".into()); // il catalogo KEV elenca solo falle già sfruttate
+    }
+    let prio = priorita(f, !tocca.is_empty(), &segnali);
+    (tocca, segnali, prio)
+}
+
+/// Rifà livello, parole e sezione delle notizie già salvate con la configurazione di adesso:
+/// una parola aggiunta oggi vale anche per quello che è arrivato ieri. Non tocca "letto" e non manda avvisi.
+pub fn riclassifica(cfg: &Config, st: &mut Stato) {
+    for v in st.voci.values_mut() {
+        let Some(f) = cfg.fonte.iter().find(|f| f.nome == v.fonte) else { continue };
+        let (tocca, segnali, prio) = classifica(cfg, f, &format!("{} {}", v.titolo, v.testo));
+        v.rumore = f.allerta && tocca.is_empty();
+        v.area = f.sezione.clone();
+        (v.tocca, v.segnali, v.prio) = (tocca, segnali, prio);
+    }
+}
+
+/// Fonti e parole da passare a qualcun altro. Niente webhook (è un segreto) e niente progetti (sono percorsi di questo computer).
+#[derive(Serialize, Deserialize)]
+pub struct Pacco {
+    pub radar: u32,
+    #[serde(default)]
+    pub parole: Vec<String>,
+    #[serde(default)]
+    pub fonti: Vec<Fonte>,
+}
+
+pub fn esporta(cfg: &Config) -> String {
+    serde_json::to_string_pretty(&Pacco { radar: 1, parole: cfg.parole.clone(), fonti: cfg.fonte.clone() }).unwrap()
+}
+
+/// Aggiunge a cfg le fonti (per indirizzo) e le parole che non ha già. Accetta il JSON di esporta o un fonti.toml.
+/// Torna quante fonti e quante parole ha aggiunto.
+pub fn importa(cfg: &mut Config, testo: &str) -> Result<(usize, usize), String> {
+    let pacco = match serde_json::from_str::<Pacco>(testo) {
+        Ok(p) => p,
+        Err(e_json) => match toml::from_str::<Config>(testo) {
+            Ok(c) if !c.fonte.is_empty() || !c.parole.is_empty() => Pacco { radar: 1, parole: c.parole, fonti: c.fonte },
+            _ => return Err(format!("non è una configurazione di Radar ({e_json})")),
+        },
+    };
+    let mut fonti = 0;
+    for mut f in pacco.fonti {
+        if f.url.trim().is_empty() || cfg.fonte.iter().any(|x| x.url == f.url) {
+            continue;
+        }
+        while cfg.fonte.iter().any(|x| x.nome == f.nome) {
+            f.nome.push_str(" (2)"); // il nome fa da chiave delle notizie: due fonti diverse non possono averlo uguale
+        }
+        cfg.fonte.push(f);
+        fonti += 1;
+    }
+    let mut parole = 0;
+    for p in pacco.parole {
+        if !p.trim().is_empty() && !cfg.parole.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+            cfg.parole.push(p);
+            parole += 1;
+        }
+    }
+    Ok((fonti, parole))
+}
+
+/// 0 urgente: una tua parola in una falla già sfruttata (KEV, zero-day).
+/// 1 importante: una tua parola in una fonte con l'allerta, o insieme a un segnale (breaking, fine supporto, sicurezza...).
+/// 3 in secondo piano: fonte con l'allerta senza le tue parole. Il resto vale la priorità della fonte (2, normale).
+fn priorita(f: &Fonte, tocca: bool, segnali: &[String]) -> u8 {
+    let sfruttata = segnali.iter().any(|s| s == "sfruttata");
+    match (tocca, f.allerta) {
+        (true, _) if sfruttata => 0,
+        (true, true) => 1,
+        (true, false) if !segnali.is_empty() => 1,
+        (false, true) => 3,
         _ => f.priorita,
     }
 }
 
+/// Frasi che rendono una notizia più pesante anche se non le hai scelte tu. Parole intere, in inglese e in italiano.
+const SEGNALI: [(&str, &[&str]); 5] = [
+    ("sfruttata", &["actively exploited", "exploited in the wild", "zero-day", "0-day", "sfruttata attivamente"]),
+    ("breaking", &["breaking change", "breaking changes"]),
+    ("fine supporto", &["end of life", "end-of-life", "eol", "deprecated", "deprecation", "fine supporto"]),
+    ("sicurezza", &["security", "vulnerability", "vulnerabilities", "cve", "sicurezza", "vulnerabilità"]),
+    ("disservizio", &["outage", "incident", "degraded performance", "disservizio"]),
+];
+
+pub fn segnali(testo: &str) -> Vec<String> {
+    SEGNALI.iter().filter(|(_, frasi)| !parole(frasi, testo).is_empty()).map(|(nome, _)| nome.to_string()).collect()
+}
+
 /// Parole della lista presenti nel testo come parole intere, senza badare alle maiuscole.
-pub fn parole(lista: &[String], testo: &str) -> Vec<String> {
+pub fn parole<S: AsRef<str>>(lista: &[S], testo: &str) -> Vec<String> {
     let t = testo.to_lowercase();
     let confine = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
     lista
         .iter()
         .filter(|p| {
-            let p = p.to_lowercase();
+            let p = p.as_ref().to_lowercase();
             t.match_indices(&p).any(|(i, _)| confine(t[..i].chars().next_back()) && confine(t[i + p.len()..].chars().next()))
         })
-        .cloned()
+        .map(|p| p.as_ref().to_string())
         .collect()
 }
 
@@ -372,8 +535,48 @@ fn pulisci(html: &str) -> String {
             _ => {}
         }
     }
-    let out = out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
+    let out = entita(&out);
     out.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect()
+}
+
+/// Entità HTML in caratteri: le più comuni per nome, tutte quelle numeriche (&#8217; &#x2019;). Le altre restano come sono.
+fn entita(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut resto = s;
+    while let Some(i) = resto.find('&') {
+        out.push_str(&resto[..i]);
+        resto = &resto[i..];
+        let fine = resto[..resto.len().min(12)].find(';');
+        let c = fine.and_then(|f| match &resto[1..f] {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            "rsquo" => Some('’'),
+            "lsquo" => Some('‘'),
+            "ldquo" => Some('“'),
+            "rdquo" => Some('”'),
+            "hellip" => Some('…'),
+            "ndash" | "mdash" => Some('-'),
+            n if n.starts_with("#x") || n.starts_with("#X") => u32::from_str_radix(&n[2..], 16).ok().and_then(char::from_u32),
+            n if n.starts_with('#') => n[1..].parse().ok().and_then(char::from_u32),
+            _ => None,
+        });
+        match (c, fine) {
+            (Some(c), Some(f)) => {
+                out.push(c);
+                resto = &resto[f + 1..];
+            }
+            _ => {
+                out.push('&');
+                resto = &resto[1..];
+            }
+        }
+    }
+    out.push_str(resto);
+    out
 }
 
 // ---------- dipendenze e OSV ----------
@@ -568,14 +771,15 @@ mod test {
         let di_nuovo: Config = toml::from_str(&toml::to_string_pretty(&c).unwrap()).unwrap();
         assert_eq!(di_nuovo.fonte[0].nome, "a");
         assert!(toml::from_str::<Config>("").unwrap().fonte.is_empty());
-        assert_eq!(priorita(&c.fonte[0], true), 1);
-        assert_eq!(priorita(&c.fonte[0], false), 3);
-        assert_eq!(priorita(&Fonte::nuova("b", "https://y", "AI", false), true), 2);
+        assert_eq!(priorita(&c.fonte[0], true, &[]), 1);
+        assert_eq!(priorita(&c.fonte[0], false, &[]), 3);
+        assert_eq!(priorita(&Fonte::nuova("b", "https://y", "AI", false), true, &[]), 2);
+        assert_eq!((c.ogni(), c.soglia()), (3600, 1));
     }
 
     #[test]
     fn data_futura_conta_da_quando_la_vedi() {
-        let v = Voce { fonte: "f".into(), area: "s".into(), titolo: "t".into(), link: String::new(), data: Some("2999-01-01".into()), visto: 0, prio: 2, tocca: vec![], testo: String::new(), letto: false, rumore: false };
+        let v = Voce { fonte: "f".into(), area: "s".into(), titolo: "t".into(), link: String::new(), data: Some("2999-01-01".into()), visto: 0, prio: 2, tocca: vec![], testo: String::new(), letto: false, rumore: false, segnali: vec![] };
         assert_eq!(v.giorno(), "1970-01-01");
     }
 
@@ -605,7 +809,61 @@ mod test {
     }
 
     #[test]
+    fn segnali_alzano_il_livello() {
+        let s = segnali("nginx: Breaking changes in 2.0, and CVE-2026-1234 is actively exploited");
+        assert_eq!(s, vec!["sfruttata", "breaking", "sicurezza"]);
+        assert!(segnali("Il nuovo logo è bellissimo").is_empty());
+        let normale = Fonte::nuova("b", "https://y", "Strumenti", false);
+        assert_eq!(priorita(&normale, true, &s), 0, "tua parola + sfruttata = urgente");
+        assert_eq!(priorita(&normale, true, &["breaking".into()]), 1, "tua parola + breaking = importante");
+        assert_eq!(priorita(&normale, false, &s), 2, "senza le tue parole resta normale");
+    }
+
+    #[test]
+    fn esporta_e_importa_senza_doppioni() {
+        let mut a = Config { parole: vec!["nginx".into()], ..Default::default() };
+        a.fonte.push(Fonte::nuova("Blog", "https://a/feed", "Notizie", false));
+        a.webhook = "https://segreto".into();
+        let json = esporta(&a);
+        assert!(!json.contains("segreto"), "il webhook non deve uscire");
+        let mut b = Config { parole: vec!["NGINX".into(), "redis".into()], ..Default::default() };
+        b.fonte.push(Fonte::nuova("Blog", "https://b/feed", "Altro", false));
+        assert_eq!(importa(&mut b, &json), Ok((1, 0)));
+        assert_eq!(b.fonte[1].nome, "Blog (2)");
+        assert_eq!(importa(&mut b, &json), Ok((0, 0)), "la seconda volta non aggiunge niente");
+        assert_eq!(importa(&mut b, "parole = [\"caddy\"]
+"), Ok((0, 1)), "va bene anche un fonti.toml");
+        assert!(importa(&mut b, "ciao").is_err());
+    }
+
+    #[test]
+    fn riclassifica_le_notizie_vecchie() {
+        let mut cfg = Config { parole: vec!["nginx".into()], ..Default::default() };
+        cfg.fonte.push(Fonte::nuova("f", "https://x", "Sicurezza", true));
+        let mut st = Stato::default();
+        st.voci.insert("f|1".into(), Voce { fonte: "f".into(), area: "vecchia".into(), titolo: "nginx security fix".into(), link: String::new(), data: None, visto: 0, prio: 2, tocca: vec![], testo: String::new(), letto: true, rumore: false, segnali: vec![] });
+        riclassifica(&cfg, &mut st);
+        let v = &st.voci["f|1"];
+        assert_eq!((v.prio, v.area.as_str(), v.letto, v.tocca.len()), (1, "Sicurezza", true, 1));
+    }
+
+    #[test]
+    fn avvisi_restano_in_coda_se_il_webhook_non_risponde() {
+        let dir = env::temp_dir().join(format!("radar-test-coda-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("fonti.toml"), "webhook = \"http://127.0.0.1:9/chiuso\"\n").unwrap(); // porta 9: nessuno risponde
+        let mut st = Stato { avviato: true, ..Default::default() };
+        st.da_mandare.push(Avviso { livello: 0, titolo: "t".into(), link: String::new(), fonte: "f".into(), perche: vec![], testo: String::new() });
+        let st = giro(&dir, st).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(st.errore_webhook.is_some());
+        assert_eq!(st.da_mandare.len(), 1, "l'avviso non mandato si riprova al giro dopo");
+    }
+
+    #[test]
     fn html_pulito() {
+
         assert_eq!(pulisci("<p>Ciao &amp; <b>mondo</b></p>"), "Ciao & mondo");
+        assert_eq!(pulisci("Microsoft&#8217;s &#x2019;e&hellip; A&B &amp;amp; &unknown;"), "Microsoft’s ’e… A&B &amp; &unknown;");
     }
 }

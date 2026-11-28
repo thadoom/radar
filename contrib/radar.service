@@ -1,0 +1,14 @@
+# Radar come servizio dell'utente: controlla le fonti da solo e manda gli avvisi al webhook di fonti.toml.
+# Lo installa install.sh. A mano: copialo in ~/.config/systemd/user/ e lancia systemctl --user enable --now radar
+[Unit]
+Description=Radar, notizie e falle con avvisi al webhook
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/radar --servizio
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
