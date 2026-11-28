@@ -17,6 +17,8 @@ pub struct Repo {
     pub privato: bool,
     pub ramo: String,
     pub aggiornato: String, // AAAA-MM-GG dell'ultimo push
+    pub linguaggio: String,  // quello principale secondo GitHub, vuoto se non c'è
+    pub descrizione: String,
 }
 
 fn agente() -> ureq::Agent {
@@ -82,6 +84,8 @@ pub fn repository(token: &str) -> Result<Vec<Repo>, String> {
             privato: r["private"] == true,
             ramo: r["default_branch"].as_str().unwrap_or("main").to_string(),
             aggiornato: r["pushed_at"].as_str().unwrap_or_default().chars().take(10).collect(),
+            linguaggio: r["language"].as_str().unwrap_or_default().to_string(),
+            descrizione: r["description"].as_str().unwrap_or_default().to_string(),
         }));
         if fine {
             break;

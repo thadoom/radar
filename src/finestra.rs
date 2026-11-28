@@ -106,6 +106,8 @@ const TOAST: f64 = 2.4;
 /// Ingrandimento dell'interfaccia: quello di partenza e le scelte in Impostazioni.
 const ZOOM: f32 = 1.15;
 const ZOOM_SCELTE: [f32; 4] = [1.0, 1.15, 1.3, 1.5];
+/// Repository per pagina nell'elenco di GitHub.
+const REPO_PAGINA: usize = 12;
 const MENU: f32 = 232.0;
 const BARRA: f32 = 44.0;
 
@@ -143,6 +145,12 @@ struct App {
     gh_filtro: String,
     gh_utente: Option<String>,
     gh_repo: Vec<github::Repo>,
+    /// Filtro dell'elenco: 0 tutti, 1 seguiti, 2 privati, 3 pubblici.
+    gh_vista: u8,
+    /// Quante righe dell'elenco mostrare prima di "Mostra altri".
+    gh_mostra: usize,
+    /// Il repository di cui si sta cercando il lockfile, per la rotellina sulla sua riga.
+    gh_in_prova: Option<String>,
     gh_lavoro: Option<mpsc::Receiver<EsitoGithub>>,
     prova: Option<mpsc::Receiver<Result<(), String>>>,
     /// Versione nuova trovata su GitHub, e i lavori in corso per cercarla e installarla.
@@ -240,6 +248,9 @@ impl App {
             gh_filtro: String::new(),
             gh_utente: None,
             gh_repo: vec![],
+            gh_vista: 0,
+            gh_mostra: REPO_PAGINA,
+            gh_in_prova: None,
             gh_lavoro: None,
             prova: None,
             nuova: None,
@@ -279,6 +290,7 @@ impl App {
     fn esiti_github(&mut self, ctx: &egui::Context) {
         let Some(Ok(e)) = self.gh_lavoro.as_ref().map(|rx| rx.try_recv()) else { return };
         self.gh_lavoro = None;
+        self.gh_in_prova = None;
         match e {
             EsitoGithub::Collegato(token, utente) => match github::salva_token(&self.dir, &token) {
                 Ok(()) => {
@@ -1624,57 +1636,83 @@ impl App {
                 Some(_) => {
                     ui.label(RichText::new(tr!("Spunta i repository da tenere d'occhio: Radar trova da solo il lockfile.")).font(f(13.0)).color(MUTED));
                     ui.add_space(10.0);
-                    if self.gh_repo.is_empty() {
-                        if ui.add_enabled(!in_corso, bottone(ic::LIST, tr!("Mostra i miei repository"))).clicked() {
-                            if let Some(t) = github::token(&self.dir) {
-                                self.lavora_github(&ctx, move || match github::repository(&t) {
-                                    Ok(r) => EsitoGithub::Repo(r),
-                                    Err(e) => EsitoGithub::Errore(e),
-                                });
-                            }
-                        }
-                    } else {
-                        ui.add(campo(&mut self.gh_filtro, tr!("Cerca un repository"), ui.available_width()));
-                        ui.add_space(6.0);
-                        let filtro = self.gh_filtro.trim().to_lowercase();
-                        let seguiti: HashSet<String> = cfg.dipendenze.iter().filter(|d| !d.github.is_empty()).map(|d| d.github.clone()).collect();
-                        let mut cambia: Option<(github::Repo, bool)> = None;
-                        egui::ScrollArea::vertical().id_salt("repo").max_height(300.0).show(ui, |ui| {
-                            for r in self.gh_repo.iter().filter(|r| filtro.is_empty() || r.nome.to_lowercase().contains(&filtro)) {
-                                let mut sì = seguiti.contains(&r.nome);
-                                ui.horizontal(|ui| {
-                                    if ui.checkbox(&mut sì, RichText::new(&r.nome).font(f(13.5)).color(FG)).changed() {
-                                        cambia = Some((r.clone(), sì));
-                                    }
-                                    if r.privato {
-                                        ui.label(RichText::new(tr!("privato")).font(f(11.5)).color(MUTED));
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(RichText::new(&r.aggiornato).font(fm(12.0)).color(SPENTO));
-                                    });
-                                });
-                            }
-                        });
-                        match cambia {
-                            Some((r, false)) => {
-                                cfg.dipendenze.retain(|d| d.github != r.nome);
-                                msg = Some((true, tr!("Tolto il progetto \"{nome}\"", nome = r.nome)));
-                                cambiato = true;
-                            }
-                            Some((r, true)) if !in_corso => {
-                                if let Some(t) = github::token(&self.dir) {
-                                    self.lavora_github(&ctx, move || match github::trova_lockfile(&t, &r.nome, &r.ramo) {
-                                        Ok(file) => EsitoGithub::Aggiunto(Dip { nome: r.nome.rsplit('/').next().unwrap_or(&r.nome).to_string(), lockfile: file, github: r.nome.clone(), ramo: String::new() }),
-                                        Err(e) => EsitoGithub::Errore(e),
-                                    });
-                                }
-                            }
-                            _ => {}
+                    let testo = if self.gh_repo.is_empty() { tr!("Mostra i miei repository") } else { tr!("Ricarica l'elenco") };
+                    let icona = if self.gh_repo.is_empty() { ic::LIST } else { ic::ARROWS_CLOCKWISE };
+                    if ui.add_enabled(!in_corso, bottone(icona, testo)).clicked() {
+                        if let Some(t) = github::token(&self.dir) {
+                            self.lavora_github(&ctx, move || match github::repository(&t) {
+                                Ok(r) => EsitoGithub::Repo(r),
+                                Err(e) => EsitoGithub::Errore(e),
+                            });
                         }
                     }
                 }
             }
         });
+
+        // L'elenco dei repository, a tutta larghezza: una riga per repository come le notizie, niente scorrimento dentro lo scorrimento.
+        if self.gh_utente.is_some() && !self.gh_repo.is_empty() {
+            ui.add_space(14.0);
+            let seguiti: HashSet<String> = cfg.dipendenze.iter().filter(|d| !d.github.is_empty()).map(|d| d.github.clone()).collect();
+            ui.horizontal(|ui| {
+                ui.add(campo(&mut self.gh_filtro, tr!("Cerca per nome, linguaggio o descrizione"), (ui.available_width() - 330.0).max(200.0)));
+                ui.add_space(8.0);
+                if let Some(i) = scelta(ui, Some(self.gh_vista as usize), &[tr!("Tutti"), tr!("Seguiti"), tr!("Privati"), tr!("Pubblici")]) {
+                    self.gh_vista = i as u8;
+                    self.gh_mostra = REPO_PAGINA;
+                }
+            });
+            ui.add_space(10.0);
+            let filtro = self.gh_filtro.trim().to_lowercase();
+            let visibili: Vec<&github::Repo> = self
+                .gh_repo
+                .iter()
+                .filter(|r| filtro.is_empty() || r.nome.to_lowercase().contains(&filtro) || r.linguaggio.to_lowercase().contains(&filtro) || r.descrizione.to_lowercase().contains(&filtro))
+                .filter(|r| match self.gh_vista {
+                    1 => seguiti.contains(&r.nome),
+                    2 => r.privato,
+                    3 => !r.privato,
+                    _ => true,
+                })
+                .collect();
+            let mut cambia: Option<(github::Repo, bool)> = None;
+            let in_prova = self.gh_in_prova.clone();
+            let mut altri = false;
+            gruppo(ui, tr!("Repository"), visibili.len(), None, |ui| {
+                if visibili.is_empty() {
+                    riga_altro_testo(ui, tr!("Nessun repository con questi filtri."));
+                }
+                for r in visibili.iter().take(self.gh_mostra) {
+                    let seguito = seguiti.contains(&r.nome);
+                    if riga_repo(ui, r, seguito, in_prova.as_deref() == Some(r.nome.as_str())) {
+                        cambia = Some(((*r).clone(), !seguito));
+                    }
+                }
+                if visibili.len() > self.gh_mostra {
+                    altri = riga_altro(ui, &tr!("Mostra altri {n}", n = visibili.len() - self.gh_mostra), false);
+                }
+            });
+            if altri {
+                self.gh_mostra += REPO_PAGINA;
+            }
+            match cambia {
+                Some((r, false)) => {
+                    cfg.dipendenze.retain(|d| d.github != r.nome);
+                    msg = Some((true, tr!("Tolto il progetto \"{nome}\"", nome = r.nome)));
+                    cambiato = true;
+                }
+                Some((r, true)) if !in_corso => {
+                    if let Some(t) = github::token(&self.dir) {
+                        self.gh_in_prova = Some(r.nome.clone());
+                        self.lavora_github(&ctx, move || match github::trova_lockfile(&t, &r.nome, &r.ramo) {
+                            Ok(file) => EsitoGithub::Aggiunto(Dip { nome: r.nome.rsplit('/').next().unwrap_or(&r.nome).to_string(), lockfile: file, github: r.nome.clone(), ramo: String::new() }),
+                            Err(e) => EsitoGithub::Errore(e),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
 
         // Condividi
         titolo_sezione(ui, ic::SHARE_NETWORK, tr!("Condividi la configurazione"), tr!("Fonti e parole in un file JSON da passare a qualcuno. Il webhook e i progetti restano qui. Per importare trascina un file .json (o un fonti.toml) sulla finestra, oppure incollalo sotto."));
@@ -2353,6 +2391,101 @@ fn riga_voce(ui: &mut egui::Ui, id: Id, nome: &str, meta: &str, colore: Color32,
     (via, commuta)
 }
 
+/// Il colore che GitHub dà al linguaggio, per il pallino accanto al nome. Grigio per quelli che non conosco.
+fn colore_linguaggio(l: &str) -> Color32 {
+    let hex = match l {
+        "TypeScript" => 0x3178c6,
+        "JavaScript" => 0xf1e05a,
+        "Rust" => 0xdea584,
+        "Python" => 0x3572a5,
+        "Go" => 0x00add8,
+        "HTML" => 0xe34c26,
+        "CSS" => 0x663399,
+        "SCSS" => 0xc6538c,
+        "Vue" => 0x41b883,
+        "Svelte" => 0xff3e00,
+        "Astro" => 0xff5a03,
+        "MDX" => 0xfcb32c,
+        "Shell" | "PowerShell" => 0x89e051,
+        "PHP" => 0x4f5d95,
+        "Java" => 0xb07219,
+        "Kotlin" => 0xa97bff,
+        "Swift" => 0xf05138,
+        "Dart" => 0x00b4ab,
+        "C#" => 0x178600,
+        "C++" => 0xf34b7d,
+        "C" => 0x555555,
+        "Ruby" => 0x701516,
+        "Lua" => 0x000080,
+        "Dockerfile" => 0x384d54,
+        "GDScript" => 0x355570,
+        _ => 0x8b949e,
+    };
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Un repository nell'elenco di GitHub: casella, proprietario/nome, Pubblico o Privato, descrizione;
+/// a destra il linguaggio col suo colore e quando è stato aggiornato. Clic ovunque sulla riga: segui o smetti.
+fn riga_repo(ui: &mut egui::Ui, r: &github::Repo, seguito: bool, in_prova: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
+    let id = Id::new(("repo", &r.nome));
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), HOVER);
+    let s = ui.ctx().animate_bool_with_time(id.with("s"), seguito, CAMBIO);
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0, mix(SUBTLE.gamma_multiply(h), ACCENT.gamma_multiply(0.06), s));
+    p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, FILO));
+    if s > 0.0 {
+        p.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), 0, ACCENT.gamma_multiply(s));
+    }
+
+    // la casella: si riempie di blu quando lo segui, gira mentre Radar cerca il lockfile
+    let casella = Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), vec2(18.0, 18.0));
+    if in_prova {
+        egui::Spinner::new().size(16.0).color(ACCENT).paint_at(ui, casella);
+    } else {
+        p.rect_filled(casella, 4, mix(CANVAS, ACCENT, s));
+        p.rect_stroke(casella, 4, Stroke::new(1.0, mix(mix(BORDO, MUTED, h), ACCENT, s)), StrokeKind::Inside);
+        if s > 0.01 {
+            p.text(casella.center(), Align2::CENTER_CENTER, ic::CHECK, f(13.0), Color32::WHITE.gamma_multiply(s));
+        }
+    }
+
+    let x = rect.left() + 52.0;
+    let destra = 210.0;
+    let largo = rect.right() - destra - x;
+    let (proprietario, nome) = r.nome.split_once('/').unwrap_or(("", &r.nome));
+    let mut job = LayoutJob::default();
+    job.append(&format!("{proprietario} / "), 0.0, tf(f(14.0), MUTED));
+    job.append(nome, 0.0, tf(fs(14.5), FG));
+    let g = una_riga(ui, job, largo - 110.0);
+    let fine_nome = x + g.size().x;
+    p.galley(pos2(x, rect.top() + 11.0), g, FG);
+
+    // Pubblico o Privato, come un'etichetta
+    let (icona, testo, colore) = if r.privato { (ic::LOCK_SIMPLE, tr!("Privato"), ATTENTION) } else { (ic::GLOBE_SIMPLE, tr!("Pubblico"), MUTED) };
+    let g = ui.fonts(|fo| fo.layout_no_wrap(format!("{icona} {testo}"), f(11.5), colore));
+    let pill = Rect::from_min_size(pos2(fine_nome + 10.0, rect.top() + 11.0), vec2(g.size().x + 14.0, 20.0));
+    p.rect_stroke(pill, 10, Stroke::new(1.0, colore.gamma_multiply(0.5)), StrokeKind::Inside);
+    p.galley(pos2(pill.left() + 7.0, pill.center().y - g.size().y / 2.0), g, colore);
+
+    let descrizione = if r.descrizione.is_empty() { tr!("Nessuna descrizione").to_string() } else { r.descrizione.clone() };
+    let g = una_riga(ui, LayoutJob::single_section(descrizione, tf(f(13.0), if r.descrizione.is_empty() { SPENTO } else { MUTED })), largo);
+    p.galley(pos2(x, rect.top() + 36.0), g, MUTED);
+
+    // a destra: linguaggio sopra, aggiornato sotto
+    let dx = rect.right() - 16.0;
+    if !r.linguaggio.is_empty() {
+        let g = ui.fonts(|fo| fo.layout_no_wrap(r.linguaggio.clone(), f(13.0), FG));
+        let gx = dx - g.size().x;
+        p.circle_filled(pos2(gx - 10.0, rect.top() + 21.0), 5.0, colore_linguaggio(&r.linguaggio));
+        p.galley(pos2(gx, rect.top() + 21.0 - g.size().y / 2.0), g, FG);
+    }
+    let g = ui.fonts(|fo| fo.layout_no_wrap(tr!("aggiornato {quando}", quando = quando_data(&r.aggiornato)), f(12.0), SPENTO));
+    p.galley(pos2(dx - g.size().x, rect.top() + 44.0 - g.size().y / 2.0), g, SPENTO);
+    resp.clicked()
+}
+
 /// Bottone normale con l'icona prima del testo.
 fn bottone(icona: &str, t: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(format!("{icona}  {t}")).font(f(13.5)))
@@ -2433,7 +2566,12 @@ fn estratto(v: &Voce) -> Option<String> {
 
 /// "oggi", "ieri", "3 giorni fa", poi la data corta.
 fn quando(v: &Voce) -> String {
-    let Ok(d) = NaiveDate::parse_from_str(&v.giorno(), "%Y-%m-%d") else { return String::new() };
+    quando_data(&v.giorno())
+}
+
+/// "oggi", "ieri", "3 giorni fa", poi la data corta, da una data AAAA-MM-GG.
+fn quando_data(g: &str) -> String {
+    let Ok(d) = NaiveDate::parse_from_str(g, "%Y-%m-%d") else { return String::new() };
     match (Local::now().date_naive() - d).num_days() {
         ..=0 => tr!("oggi").into(),
         1 => tr!("ieri").into(),
