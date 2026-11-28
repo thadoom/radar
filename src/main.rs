@@ -804,7 +804,8 @@ impl App {
             ui.add_space(8.0);
             riga(ui, TESTO3, |ui| {
                 ui.label(RichText::new(&d.nome).size(15.5).color(TESTO).family(FontFamily::Name("semi".into())));
-                ui.label(RichText::new(&d.lockfile).size(13.0).color(TESTO3));
+                let dove = if d.ramo.is_empty() { d.lockfile.clone() } else { format!("{}  ·  dal ramo {}", d.lockfile, d.ramo) };
+                ui.label(RichText::new(dove).size(13.0).color(TESTO3));
             }, |ui| {
                 if ui.button("Rimuovi").clicked() {
                     togli = Some(i);
@@ -828,7 +829,7 @@ impl App {
                 } else if !Path::new(&file).exists() {
                     (false, format!("Non trovo {file}."))
                 } else {
-                    cfg.dipendenze.push(Dip { nome: nome.clone(), lockfile: file });
+                    cfg.dipendenze.push(Dip { nome: nome.clone(), lockfile: file, ramo: String::new() });
                     (self.d_nome.clear(), self.d_file.clear());
                     cambiato = true;
                     leggi_subito = true;

@@ -71,7 +71,10 @@ escludi = ["concorso"]                    # scarta i post con queste parole
 [[dipendenze]]
 nome = "il mio sito"
 lockfile = "C:/progetti/sito/package-lock.json"
+ramo = "origin/main"   # facoltativo: legge il lockfile da quel ramo con git, non dalla cartella di lavoro
 ```
+
+Con `ramo` conta il lockfile che è davvero in produzione anche se nella cartella stai lavorando su un altro ramo. Radar fa `git fetch` di quel ramo a ogni controllo e non tocca i tuoi file.
 
 ## Controllo a finestra chiusa
 

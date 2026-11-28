@@ -28,6 +28,32 @@ pub struct Config {
 pub struct Dip {
     pub nome: String,
     pub lockfile: String,
+    /// Se c'è (es. "origin/main"), il lockfile si legge da quel ramo con git invece che dalla cartella di lavoro:
+    /// conta quello che è in produzione, non il ramo su cui stai lavorando.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ramo: String,
+}
+
+/// Il lockfile come sta nel ramo indicato. Prima aggiorna il ramo remoto (fetch non tocca i file di lavoro).
+fn da_git(lockfile: &str, ramo: &str) -> Result<String, String> {
+    let p = Path::new(lockfile);
+    let dir = p.parent().ok_or("percorso senza cartella")?;
+    let file = p.file_name().and_then(|f| f.to_str()).ok_or("percorso senza file")?;
+    let git = |args: &[&str]| {
+        let mut c = std::process::Command::new("git");
+        c.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // niente finestra nera a ogni giro
+        c.output()
+    };
+    if let Some((remoto, nome)) = ramo.split_once('/') {
+        let _ = git(&["fetch", "--quiet", remoto, nome]); // offline va bene: si usa l'ultimo ramo scaricato
+    }
+    let out = git(&["show", &format!("{ramo}:./{file}")]).map_err(|e| format!("git non trovato ({e})"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -395,7 +421,8 @@ fn dipendenze(agent: &ureq::Agent, cfg: &Config) -> (Vec<Falla>, Vec<String>) {
     let mut errori = vec![];
     let mut dettagli: HashMap<String, Value> = HashMap::new();
     for d in &cfg.dipendenze {
-        let testo = match fs::read_to_string(&d.lockfile) {
+        let testo = if d.ramo.is_empty() { fs::read_to_string(&d.lockfile).map_err(|e| e.to_string()) } else { da_git(&d.lockfile, &d.ramo) };
+        let testo = match testo {
             Ok(t) => t,
             Err(e) => {
                 errori.push(format!("{}: {} non leggibile ({e})", d.nome, d.lockfile));
