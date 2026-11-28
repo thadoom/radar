@@ -106,6 +106,7 @@ struct App {
     mostra_rumore: bool,
     in_corso: Option<mpsc::Receiver<Result<Stato, String>>>,
     errore: Option<String>,
+    riprova_dopo: i64,
     aperti: HashSet<String>, // gruppo|fonte aperti con "Altre N da …"
     f_nome: String,
     f_url: String,
@@ -191,6 +192,7 @@ impl App {
             mostra_rumore: false,
             in_corso: None,
             errore: None,
+            riprova_dopo: 0,
             aperti: HashSet::new(),
             f_nome: String::new(),
             f_url: String::new(),
@@ -333,8 +335,17 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Some(Ok(r)) = self.in_corso.as_ref().map(|rx| rx.try_recv()) {
+        let esito = match self.in_corso.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(r)) => Some(r),
+            // il controllo è morto senza rispondere (un crash): si dice, e non si resta fermi su "Leggo le fonti"
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Some(Err("il controllo si è interrotto per un errore interno".into())),
+            _ => None,
+        };
+        if let Some(r) = esito {
             self.in_corso = None;
+            if r.is_err() {
+                self.riprova_dopo = adesso() + 300; // niente tentativi a raffica: si riprova tra 5 minuti
+            }
             match r {
                 Ok(mut nuovo) => {
                     for (k, v) in nuovo.voci.iter_mut() {
@@ -349,7 +360,7 @@ impl eframe::App for App {
                 Err(e) => self.errore = Some(e),
             }
         }
-        if self.in_corso.is_none() && self.st.ultimo_giro.is_none_or(|t| adesso() - t > self.ogni()) {
+        if self.in_corso.is_none() && adesso() >= self.riprova_dopo && self.st.ultimo_giro.is_none_or(|t| adesso() - t > self.ogni()) {
             self.avvia(ctx);
         }
         if let Some(Ok(r)) = self.prova.as_ref().map(|rx| rx.try_recv()) {
@@ -472,14 +483,20 @@ impl App {
             self.avvia(&ctx);
         }
         x -= 40.0;
-        let stato = match (legge, self.st.ultimo_giro) {
-            (true, _) => "Leggo le fonti…".to_string(),
-            (false, Some(t)) => format!("Aggiornato alle {}", ora(t)),
-            _ => String::new(),
+        let (stato, colore) = match (legge, &self.errore, self.st.ultimo_giro) {
+            (true, ..) => ("Leggo le fonti…".to_string(), MUTED),
+            (false, Some(_), _) => (format!("{}  Controllo non riuscito", ic::WARNING_CIRCLE), DANGER),
+            (false, None, Some(t)) => (format!("Aggiornato alle {}", ora(t)), MUTED),
+            _ => (String::new(), MUTED),
         };
-        let g = ui.fonts(|fo| fo.layout_no_wrap(stato, f(12.5), MUTED));
+        let g = ui.fonts(|fo| fo.layout_no_wrap(stato, f(12.5), colore));
         x -= g.size().x;
-        p.galley(pos2(x, cy - g.size().y / 2.0), g, MUTED);
+        let zona = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x, 20.0));
+        p.galley(pos2(x, cy - g.size().y / 2.0), g, colore);
+        if let Some(e) = &self.errore {
+            ui.interact(zona, Id::new("errore-giro"), Sense::hover()).on_hover_text(format!("{e}\nRiprovo da solo tra qualche minuto, o premi Aggiorna."));
+        }
+
 
         let rotte = self.st.fonti.iter().filter(|(n, s)| s.errore.is_some() && self.cfg.as_ref().is_ok_and(|c| c.fonte.iter().any(|f| &f.nome == *n))).count();
         if rotte > 0 {

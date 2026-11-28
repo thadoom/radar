@@ -546,7 +546,8 @@ fn entita(s: &str) -> String {
     while let Some(i) = resto.find('&') {
         out.push_str(&resto[..i]);
         resto = &resto[i..];
-        let fine = resto[..resto.len().min(12)].find(';');
+        // il ';' entro 12 caratteri (non byte: dopo '&' può esserci "日本", e tagliare a metà carattere manda in crash)
+        let fine = resto.char_indices().take(12).find(|(_, c)| *c == ';').map(|(i, _)| i);
         let c = fine.and_then(|f| match &resto[1..f] {
             "amp" => Some('&'),
             "lt" => Some('<'),
@@ -864,6 +865,7 @@ mod test {
     fn html_pulito() {
 
         assert_eq!(pulisci("<p>Ciao &amp; <b>mondo</b></p>"), "Ciao & mondo");
+        assert_eq!(entita("A &日本語のテキスト; & é&;"), "A &日本語のテキスト; & é&;", "caratteri di più byte dopo & non devono mandare in crash");
         assert_eq!(pulisci("Microsoft&#8217;s &#x2019;e&hellip; A&B &amp;amp; &unknown;"), "Microsoft’s ’e… A&B &amp; &unknown;");
     }
 }
