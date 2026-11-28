@@ -1,6 +1,6 @@
 # Radar
 
-Radar legge i feed RSS e Atom che scegli, ti dice quali notizie ti riguardano davvero e quanto pesano, e ti avvisa su Discord, Slack o sul telefono quando arriva qualcosa di serio. Se gli indichi i lockfile dei tuoi progetti, controlla anche le dipendenze nel database pubblico delle falle [OSV](https://osv.dev).
+Radar legge i feed RSS e Atom che scegli, ti dice quali notizie ti riguardano davvero e quanto pesano, e ti avvisa su Discord, Slack o sul telefono quando arriva qualcosa di serio. Controlla anche le dipendenze dei tuoi progetti, sul computer o su GitHub, nel database pubblico delle falle [OSV](https://osv.dev).
 
 È un solo eseguibile, senza server, account o database: i dati restano sul tuo computer. Gira come finestra su Windows, Linux e macOS, oppure come servizio su un server Linux senza schermo.
 
@@ -74,6 +74,7 @@ Su Linux e macOS la finestra usa i caratteri di serie della libreria grafica, su
 - Passando sopra una notizia compaiono le azioni: apri, copia il link, segna letta e **meno notizie così**. L'ultima apre un menu per togliere la parola che l'ha fatta salire, tenere da quella fonte solo le notizie con le tue parole, o mettere la fonte in pausa. Il clic sulla riga apre l'articolo.
 - Una fonte che risponde ma non pubblica da più di 60 giorni compare in alto come "ferma da mesi": spesso è un feed spostato senza preavviso.
 - **Da sistemare** raccoglie le notizie importanti e le falle gravi nei tuoi progetti; **Falle nelle dipendenze** ha il dettaglio pacchetto per pacchetto, con la versione minima che corregge e un bottone che copia le istruzioni per aggiornare.
+- Il testo parte un po' più grande del normale. In Impostazioni ci sono quattro misure; `Ctrl +` e `Ctrl −` ingrandiscono al volo.
 - Il logo in alto a sinistra è un piccolo radar: la lancetta gira mentre legge le fonti, e da fermo un arco mostra quanto manca al prossimo controllo.
 
 Si usa tutta da tastiera:
@@ -135,6 +136,23 @@ ramo = "origin/main"    # facoltativo: legge il lockfile da quel ramo con git
 ```
 
 Con `ramo` conta il lockfile che è davvero in produzione anche se nella cartella stai lavorando su un altro ramo: Radar fa `git fetch` di quel ramo a ogni controllo e non tocca i tuoi file.
+
+### Progetti dal computer e da GitHub
+
+In **Progetti da controllare** si mescolano le due cose:
+
+- **dal computer**: scrivi la cartella del progetto (o il lockfile), oppure trascina la cartella sulla finestra;
+- **da GitHub**: "Collega con GitHub CLI" usa l'accesso di `gh auth login`; senza la CLI incolli un [token in sola lettura](https://github.com/settings/personal-access-tokens/new) con il permesso *Contents: Read-only*. Poi "Mostra i miei repository" e spunti quelli da tenere d'occhio, anche privati. Radar cerca da solo il lockfile (nella radice, in `app/` o in `web/`) e lo legge dall'API a ogni controllo, senza clonare niente.
+
+Il token sta in `github.token`, nella cartella dei dati e fuori da `fonti.toml`: non esce con l'esportazione. "Scollega" lo cancella. La variabile `GITHUB_TOKEN`, se c'è, vince sul file. In `fonti.toml` un progetto GitHub è così:
+
+```toml
+[[dipendenze]]
+nome = "sito"
+github = "utente/sito"
+lockfile = "pnpm-lock.yaml"   # percorso dentro il repository
+```
+
 
 Va bene qualsiasi feed RSS, Atom o JSON Feed. Qualche indirizzo utile:
 

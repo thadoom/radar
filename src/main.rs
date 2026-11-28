@@ -15,6 +15,7 @@ mod aggiorna;
 mod avvisi;
 #[cfg(feature = "finestra")]
 mod finestra;
+mod github;
 mod motore;
 
 use std::path::{Path, PathBuf};

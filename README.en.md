@@ -1,6 +1,6 @@
 # Radar
 
-Radar reads the RSS and Atom feeds you choose, tells you which items actually concern you and how much they matter, and alerts you on Discord, Slack or your phone when something serious comes in. Point it at your projects' lockfiles and it also checks the dependencies against the public vulnerability database [OSV](https://osv.dev).
+Radar reads the RSS and Atom feeds you choose, tells you which items actually concern you and how much they matter, and alerts you on Discord, Slack or your phone when something serious comes in. It also checks your projects' dependencies, on your computer or on GitHub, against the public vulnerability database [OSV](https://osv.dev).
 
 It is a single executable, with no server, account or database: your data stays on your computer. It runs as a window on Windows, Linux and macOS, or as a service on a Linux server without a screen.
 
@@ -72,6 +72,7 @@ cargo build --release --no-default-features   # service only, no graphics librar
 - Hovering an item shows its actions: open, copy link, mark as read and **fewer items like this**. The last one opens a menu to remove the word that raised it, keep only items with your words from that source, or pause the source. Clicking the row opens the article.
 - **To fix** collects important items and serious vulnerabilities in your projects; **Dependency vulnerabilities** has the package-by-package detail, with the minimum version that fixes it and a button that copies update instructions.
 - A source that responds but hasn't published for more than 60 days shows up at the top as "quiet for months": often a feed that moved without notice.
+- Text starts a little larger than normal. Settings has four sizes; `Ctrl +` and `Ctrl −` zoom on the fly.
 - The logo in the top left is a small radar: the hand turns while it reads your sources, and when idle an arc shows how long until the next check.
 
 It works entirely from the keyboard:
@@ -133,6 +134,23 @@ ramo = "origin/main"    # optional: read the lockfile from that branch with git
 ```
 
 With `ramo`, the lockfile that counts is the one actually in production, even if you're working on another branch in that folder: Radar runs `git fetch` on that branch at every check and doesn't touch your files.
+
+### Projects from your computer and from GitHub
+
+**Projects to check** mixes both:
+
+- **from your computer**: type the project folder (or the lockfile), or drag the folder onto the window;
+- **from GitHub**: "Connect with GitHub CLI" uses your `gh auth login` session; without the CLI, paste a [read-only token](https://github.com/settings/personal-access-tokens/new) with the *Contents: Read-only* permission. Then "Show my repositories" and tick the ones to watch, private ones too. Radar finds the lockfile by itself (in the root, `app/` or `web/`) and reads it through the API at every check, without cloning anything.
+
+The token lives in `github.token`, in the data folder and outside `fonti.toml`: it never leaves with an export. "Disconnect" deletes it. The `GITHUB_TOKEN` variable, if set, overrides the file. In `fonti.toml` a GitHub project looks like this:
+
+```toml
+[[dipendenze]]
+nome = "site"
+github = "user/site"
+lockfile = "pnpm-lock.yaml"   # path inside the repository
+```
+
 
 Any RSS, Atom or JSON Feed works. Some useful addresses:
 

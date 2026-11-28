@@ -1,6 +1,7 @@
 //! La finestra di Radar (egui). Il lavoro vero sta in motore.rs, gli avvisi in avvisi.rs.
 
-use crate::{aggiorna, avvisi, lingua};
+use crate::{aggiorna, avvisi, github, lingua};
+
 
 use crate::motore::*;
 use chrono::{DateTime, Datelike, Local, NaiveDate};
@@ -48,7 +49,8 @@ fn giorni() -> Vec<&'static str> {
 pub fn apri(dir: PathBuf) -> eframe::Result<()> {
     let opzioni = eframe::NativeOptions {
         // Niente cornice di Windows: barra, trascinamento e bordi li disegna Radar (barra() e bordi()).
-        viewport: egui::ViewportBuilder::default().with_title("Radar").with_inner_size([1280.0, 860.0]).with_min_inner_size([900.0, 560.0]).with_decorations(false).with_resizable(true),
+        viewport: egui::ViewportBuilder::default().with_title("Radar").with_inner_size([1440.0, 960.0])
+.with_min_inner_size([900.0, 560.0]).with_decorations(false).with_resizable(true),
         ..Default::default()
     };
     eframe::run_native("Radar", opzioni, Box::new(|cc| Ok(Box::new(App::new(cc, dir)))))
@@ -101,6 +103,9 @@ const HOVER: f32 = 0.12;
 const CAMBIO: f32 = 0.22;
 const PAGINA: f64 = 0.18;
 const TOAST: f64 = 2.4;
+/// Ingrandimento dell'interfaccia: quello di partenza e le scelte in Impostazioni.
+const ZOOM: f32 = 1.15;
+const ZOOM_SCELTE: [f32; 4] = [1.0, 1.15, 1.3, 1.5];
 const MENU: f32 = 232.0;
 const BARRA: f32 = 44.0;
 
@@ -131,10 +136,14 @@ struct App {
     f_sezione: String,
     f_allerta: bool,
     parole_txt: String,
-    d_nome: String,
     d_file: String,
     w_url: String,
     importa_txt: String,
+    gh_token_txt: String,
+    gh_filtro: String,
+    gh_utente: Option<String>,
+    gh_repo: Vec<github::Repo>,
+    gh_lavoro: Option<mpsc::Receiver<EsitoGithub>>,
     prova: Option<mpsc::Receiver<Result<(), String>>>,
     /// Versione nuova trovata su GitHub, e i lavori in corso per cercarla e installarla.
     nuova: Option<aggiorna::Nuova>,
@@ -205,7 +214,9 @@ impl App {
         if let Ok(c) = &cfg {
             riclassifica(c, &mut st);
         }
-        Self {
+        cc.egui_ctx.set_zoom_factor(cfg.as_ref().map(|c| c.zoom()).unwrap_or(ZOOM));
+        let token = github::token(&dir);
+        let mut app = Self {
             cfg,
             st,
             dir,
@@ -222,10 +233,14 @@ impl App {
             f_sezione: String::new(),
             f_allerta: false,
             parole_txt,
-            d_nome: String::new(),
             d_file: String::new(),
             w_url,
             importa_txt: String::new(),
+            gh_token_txt: String::new(),
+            gh_filtro: String::new(),
+            gh_utente: None,
+            gh_repo: vec![],
+            gh_lavoro: None,
             prova: None,
             nuova: None,
             cerca_versione: None,
@@ -239,6 +254,50 @@ impl App {
             aiuto: false,
             pagina: String::new(),
             cambio: 0.0,
+        };
+        // Con un token salvato si chiede subito a GitHub chi sei, per mostrare "Collegato come …".
+        if let Some(t) = token {
+            app.lavora_github(&cc.egui_ctx, move || match github::utente(&t) {
+                Ok(u) => EsitoGithub::Utente(u),
+                Err(e) => EsitoGithub::Errore(tr!("GitHub: {e}", e = e)),
+            });
+        }
+        app
+    }
+
+    /// Un lavoro con GitHub in un thread, perché la rete non blocchi la finestra.
+    fn lavora_github(&mut self, ctx: &egui::Context, f: impl FnOnce() -> EsitoGithub + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            c.request_repaint();
+        });
+        self.gh_lavoro = Some(rx);
+    }
+
+    fn esiti_github(&mut self, ctx: &egui::Context) {
+        let Some(Ok(e)) = self.gh_lavoro.as_ref().map(|rx| rx.try_recv()) else { return };
+        self.gh_lavoro = None;
+        match e {
+            EsitoGithub::Collegato(token, utente) => match github::salva_token(&self.dir, &token) {
+                Ok(()) => {
+                    self.avvisa(ctx, tr!("Collegato a GitHub come {u}", u = utente));
+                    self.gh_utente = Some(utente);
+                }
+                Err(e) => self.sbaglio(ctx, tr!("Non riesco a salvare: {e}", e = e)),
+            },
+            EsitoGithub::Utente(u) => self.gh_utente = Some(u),
+            EsitoGithub::Repo(r) => self.gh_repo = r,
+            EsitoGithub::Aggiunto(d) => {
+                let nome = d.nome.clone();
+                self.cambia_config(ctx, |c| {
+                    c.dipendenze.push(d);
+                    tr!("Aggiunto \"{nome}\": lo controllo adesso", nome = nome)
+                });
+                self.avvia(ctx);
+            }
+            EsitoGithub::Errore(e) => self.sbaglio(ctx, e),
         }
     }
 
@@ -446,6 +505,7 @@ impl eframe::App for App {
             azioni.extend(self.menu(ui));
         });
         self.versioni(ctx);
+        self.esiti_github(ctx);
         let ora_ui = ctx.input(|i| i.time);
         let id = if self.cerca.trim().is_empty() { format!("{:?}", self.vista) } else { "ricerca".into() };
         if id != self.pagina {
@@ -680,6 +740,24 @@ impl App {
     /// Un .json o un .toml lasciato sulla finestra si importa: fonti e parole nuove si aggiungono a quelle che ci sono.
     fn file_trascinati(&mut self, ctx: &egui::Context) {
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
+            // Una cartella o un lockfile è un progetto da controllare, non una configurazione da importare.
+            if let Some(p) = file.path.as_ref().filter(|p| p.is_dir() || lockfile_locale(&p.display().to_string()).is_some()) {
+                let percorso = p.display().to_string();
+                let mut esito = Err(String::new());
+                self.cambia_config(ctx, |c| {
+                    esito = aggiungi_locale(c, &percorso);
+                    match &esito {
+                        Ok(nome) => tr!("Aggiunto \"{nome}\": lo controllo adesso", nome = nome),
+                        Err(e) => e.clone(),
+                    }
+                });
+                match esito {
+                    Ok(_) => self.avvia(ctx),
+                    Err(e) => self.sbaglio(ctx, e),
+                }
+                self.vai(Vista::Impostazioni);
+                continue;
+            }
             let testo = match (&file.path, &file.bytes) {
                 (Some(p), _) => fs::read_to_string(p).map_err(|e| e.to_string()),
                 (None, Some(b)) => String::from_utf8(b.to_vec()).map_err(|e| e.to_string()),
@@ -1423,6 +1501,15 @@ impl App {
             cambiato = true;
         }
 
+        // Dimensione: tutta l'interfaccia insieme, testo e spazi, così le proporzioni restano quelle disegnate.
+        titolo_sezione(ui, ic::TEXT_AA, tr!("Dimensione del testo"), tr!("Ingrandisce tutta la finestra. Anche Ctrl + e Ctrl − lo fanno al volo, senza salvarlo."));
+        let attuale = ZOOM_SCELTE.iter().position(|z| (*z - cfg.zoom()).abs() < 0.01);
+        if let Some(i) = scelta(ui, attuale, &[tr!("Normale"), tr!("Grande"), tr!("Più grande"), tr!("Molto grande")]) {
+            cfg.zoom = ZOOM_SCELTE[i];
+            ctx.set_zoom_factor(cfg.zoom);
+            cambiato = true;
+        }
+
         // Lingua e aggiornamenti
         titolo_sezione(ui, ic::TRANSLATE, tr!("Lingua"), tr!("Della finestra e degli avvisi. Per aggiungerne una basta un file: vedi TRANSLATING.md su GitHub."));
         let lingue = lingua::disponibili(&self.dir);
@@ -1441,44 +1528,151 @@ impl App {
         }
         ui.label(RichText::new(tr!("Versione {v}. Quando ne esce una nuova compare in alto: un clic la installa.", v = env!("CARGO_PKG_VERSION"))).font(f(12.5)).color(SPENTO));
 
-        // Progetti
-        titolo_sezione(ui, ic::PACKAGE, tr!("Progetti da controllare"), tr!("Un package-lock.json o pnpm-lock.yaml: Radar cerca le falle note delle dipendenze nel database pubblico OSV."));
+        // Progetti: dal computer e da GitHub, nello stesso elenco
+        titolo_sezione(ui, ic::PACKAGE, tr!("Progetti da controllare"), tr!("Radar legge il package-lock.json o pnpm-lock.yaml di ogni progetto e cerca le falle note delle dipendenze nel database pubblico OSV. I progetti possono stare sul computer o su GitHub."));
         let mut togli = None;
         if !cfg.dipendenze.is_empty() {
             gruppo(ui, tr!("Progetti"), cfg.dipendenze.len(), None, |ui| {
                 for (i, d) in cfg.dipendenze.iter().enumerate() {
-                    let meta = if d.ramo.is_empty() { d.lockfile.clone() } else { tr!("{file}  ·  dal ramo {ramo}", file = d.lockfile, ramo = d.ramo) };
-                    if riga_voce(ui, Id::new(("progetto", &d.nome)), &d.nome, &meta, SPENTO, "", None, None).0 {
+                    let (dove, colore) = if d.github.is_empty() { (d.lockfile.clone(), SPENTO) } else { (format!("github.com/{}  ·  {}", d.github, d.lockfile), ACCENT) };
+                    let meta = if d.ramo.is_empty() { dove } else { tr!("{file}  ·  dal ramo {ramo}", file = dove, ramo = d.ramo) };
+                    let stato = if d.github.is_empty() { tr!("Sul computer") } else { tr!("Su GitHub") };
+                    if riga_voce(ui, Id::new(("progetto", &d.nome, &d.github)), &d.nome, &meta, colore, stato, None, None).0 {
                         togli = Some(i);
                     }
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(14.0);
         }
         if let Some(i) = togli {
             let d = cfg.dipendenze.remove(i);
             msg = Some((true, tr!("Tolto il progetto \"{nome}\"", nome = d.nome)));
             cambiato = true;
         }
-        ui.horizontal(|ui| {
-            ui.add(campo(&mut self.d_nome, tr!("Nome"), 150.0));
-            let largo = ui.available_width() - 118.0;
-            ui.add(campo(&mut self.d_file, "C:\\progetti\\sito\\package-lock.json", largo));
-            let pronto = !(self.d_nome.trim().is_empty() || self.d_file.trim().is_empty());
-            if ui.add_enabled(pronto, bottone(ic::PLUS, tr!("Aggiungi"))).clicked() {
-                let (nome, file) = (self.d_nome.trim().to_string(), self.d_file.trim().trim_matches('"').to_string());
-                msg = Some(if !(file.ends_with("package-lock.json") || file.ends_with("pnpm-lock.yaml")) {
-                    (false, tr!("Serve un package-lock.json o un pnpm-lock.yaml").into())
-                } else if !Path::new(&file).exists() {
-                    (false, tr!("Non trovo {file}", file = file))
-                } else {
-                    cfg.dipendenze.push(Dip { nome: nome.clone(), lockfile: file, ramo: String::new() });
-                    self.d_nome.clear();
-                    self.d_file.clear();
-                    cambiato = true;
-                    leggi_subito = true;
-                    (true, tr!("Aggiunto \"{nome}\": lo controllo adesso", nome = nome))
-                });
+
+        // Dal computer: una cartella o il lockfile, scritto o trascinato sulla finestra
+        egui::Frame::new().fill(SUBTLE).stroke(Stroke::new(1.0, FILO)).corner_radius(8).inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tr!("{i}  Dal computer", i = ic::FOLDER_SIMPLE)).font(fs(14.0)).color(FG));
+            ui.label(RichText::new(tr!("La cartella del progetto o il suo lockfile. Puoi anche trascinare la cartella sulla finestra.")).font(f(13.0)).color(MUTED));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let largo = ui.available_width() - 120.0;
+                ui.add(campo(&mut self.d_file, "C:\\progetti\\sito", largo));
+                if ui.add_enabled(!self.d_file.trim().is_empty(), bottone(ic::PLUS, tr!("Aggiungi"))).clicked() {
+                    msg = Some(match aggiungi_locale(&mut cfg, &self.d_file) {
+                        Ok(nome) => {
+                            self.d_file.clear();
+                            cambiato = true;
+                            leggi_subito = true;
+                            (true, tr!("Aggiunto \"{nome}\": lo controllo adesso", nome = nome))
+                        }
+                        Err(e) => (false, e),
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        // Da GitHub: collega l'account, poi spunta i repository da tenere d'occhio
+        let in_corso = self.gh_lavoro.is_some();
+        egui::Frame::new().fill(SUBTLE).stroke(Stroke::new(1.0, FILO)).corner_radius(8).inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr!("{i}  Da GitHub", i = ic::GITHUB_LOGO)).font(fs(14.0)).color(FG));
+                if in_corso {
+                    ui.spinner();
+                }
+                if let Some(u) = self.gh_utente.clone() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(bottone(ic::SIGN_OUT, tr!("Scollega"))).on_hover_text(tr!("Cancella il token da questo computer")).clicked() {
+                            github::togli_token(&self.dir);
+                            self.gh_utente = None;
+                            self.gh_repo.clear();
+                            msg = Some((true, tr!("GitHub scollegato").into()));
+                        }
+                        ui.label(RichText::new(tr!("Collegato come {u}", u = u)).font(f(13.0)).color(SUCCESS));
+                    });
+                }
+            });
+            match self.gh_utente.clone() {
+                None => {
+                    ui.label(RichText::new(tr!("Collega il tuo account per scegliere i repository, anche privati. Radar legge solo il lockfile, senza clonare niente.")).font(f(13.0)).color(MUTED));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!in_corso, bottone_primario(&tr!("{i}  Collega con GitHub CLI", i = ic::TERMINAL_WINDOW))).on_hover_text(tr!("Usa l'accesso di \"gh auth login\", se hai la GitHub CLI")).clicked() {
+                            self.lavora_github(&ctx, || match github::da_cli() {
+                                Some(t) => collega(t),
+                                None => EsitoGithub::Errore(tr!("La GitHub CLI non c'è o non è collegata: lancia \"gh auth login\", oppure incolla un token qui sotto").into()),
+                            });
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let largo = ui.available_width() - 120.0;
+                        ui.add(campo(&mut self.gh_token_txt, tr!("oppure incolla un token (github_pat_…)"), largo).password(true));
+                        if ui.add_enabled(!in_corso && !self.gh_token_txt.trim().is_empty(), bottone(ic::PLUG, tr!("Collega"))).clicked() {
+                            let t = std::mem::take(&mut self.gh_token_txt);
+                            self.lavora_github(&ctx, move || collega(t.trim().to_string()));
+                        }
+                    });
+                    ui.hyperlink_to(
+                        RichText::new(tr!("Crea un token in sola lettura (permesso Contents: Read-only)")).font(f(12.5)).color(ACCENT),
+                        "https://github.com/settings/personal-access-tokens/new",
+                    );
+                }
+                Some(_) => {
+                    ui.label(RichText::new(tr!("Spunta i repository da tenere d'occhio: Radar trova da solo il lockfile.")).font(f(13.0)).color(MUTED));
+                    ui.add_space(10.0);
+                    if self.gh_repo.is_empty() {
+                        if ui.add_enabled(!in_corso, bottone(ic::LIST, tr!("Mostra i miei repository"))).clicked() {
+                            if let Some(t) = github::token(&self.dir) {
+                                self.lavora_github(&ctx, move || match github::repository(&t) {
+                                    Ok(r) => EsitoGithub::Repo(r),
+                                    Err(e) => EsitoGithub::Errore(e),
+                                });
+                            }
+                        }
+                    } else {
+                        ui.add(campo(&mut self.gh_filtro, tr!("Cerca un repository"), ui.available_width()));
+                        ui.add_space(6.0);
+                        let filtro = self.gh_filtro.trim().to_lowercase();
+                        let seguiti: HashSet<String> = cfg.dipendenze.iter().filter(|d| !d.github.is_empty()).map(|d| d.github.clone()).collect();
+                        let mut cambia: Option<(github::Repo, bool)> = None;
+                        egui::ScrollArea::vertical().id_salt("repo").max_height(300.0).show(ui, |ui| {
+                            for r in self.gh_repo.iter().filter(|r| filtro.is_empty() || r.nome.to_lowercase().contains(&filtro)) {
+                                let mut sì = seguiti.contains(&r.nome);
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut sì, RichText::new(&r.nome).font(f(13.5)).color(FG)).changed() {
+                                        cambia = Some((r.clone(), sì));
+                                    }
+                                    if r.privato {
+                                        ui.label(RichText::new(tr!("privato")).font(f(11.5)).color(MUTED));
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(&r.aggiornato).font(fm(12.0)).color(SPENTO));
+                                    });
+                                });
+                            }
+                        });
+                        match cambia {
+                            Some((r, false)) => {
+                                cfg.dipendenze.retain(|d| d.github != r.nome);
+                                msg = Some((true, tr!("Tolto il progetto \"{nome}\"", nome = r.nome)));
+                                cambiato = true;
+                            }
+                            Some((r, true)) if !in_corso => {
+                                if let Some(t) = github::token(&self.dir) {
+                                    self.lavora_github(&ctx, move || match github::trova_lockfile(&t, &r.nome, &r.ramo) {
+                                        Ok(file) => EsitoGithub::Aggiunto(Dip { nome: r.nome.rsplit('/').next().unwrap_or(&r.nome).to_string(), lockfile: file, github: r.nome.clone(), ramo: String::new() }),
+                                        Err(e) => EsitoGithub::Errore(e),
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         });
 
@@ -2055,6 +2249,34 @@ fn vuoto(ui: &mut egui::Ui, icona: &str, titolo: &str, testo: &str) {
 
 fn bottone_primario(t: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(t.to_string()).font(fs(13.5)).color(Color32::WHITE)).fill(VERDE_BOTTONE).stroke(Stroke::new(1.0, Color32::from_rgb(0x2e, 0xa0, 0x43)))
+}
+
+/// Risultato di un lavoro con GitHub fatto in un thread.
+enum EsitoGithub {
+    Collegato(String, String),
+    Utente(String),
+    Repo(Vec<github::Repo>),
+    Aggiunto(Dip),
+    Errore(String),
+}
+
+/// Prova il token chiedendo a GitHub chi sei: se risponde, è buono.
+fn collega(token: String) -> EsitoGithub {
+    match github::utente(&token) {
+        Ok(u) => EsitoGithub::Collegato(token, u),
+        Err(e) => EsitoGithub::Errore(e),
+    }
+}
+
+/// Aggiunge un progetto sul computer da una cartella o dal lockfile. Torna il nome, o perché non si può.
+fn aggiungi_locale(cfg: &mut Config, percorso: &str) -> Result<String, String> {
+    let file = lockfile_locale(percorso).ok_or_else(|| tr!("In {p} non c'è un package-lock.json o pnpm-lock.yaml", p = percorso.trim()))?;
+    if cfg.dipendenze.iter().any(|d| d.github.is_empty() && d.lockfile == file) {
+        return Err(tr!("Questo progetto c'è già").into());
+    }
+    let cartella = Path::new(&file).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| file.clone());
+    cfg.dipendenze.push(Dip { nome: cartella.clone(), lockfile: file, github: String::new(), ramo: String::new() });
+    Ok(cartella)
 }
 
 /// "Aggiunte 3 fonti e 5 parole", o che non c'era niente di nuovo.

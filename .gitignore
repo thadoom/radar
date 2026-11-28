@@ -4,3 +4,4 @@ fonti.toml
 stato.json
 errore.txt
 *.bak
+github.token

@@ -34,6 +34,9 @@ pub struct Config {
     /// Lingua dell'interfaccia e degli avvisi ("it", "en", ...). Vuoto = quella del sistema.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lingua: String,
+    /// Ingrandimento della finestra (1.0 = normale). 0 = quello di partenza.
+    #[serde(default, skip_serializing_if = "zero_f")]
+    pub zoom: f32,
     /// false = non controllare se esce una versione nuova di Radar.
     #[serde(default = "vero", skip_serializing_if = "Clone::clone")]
     pub aggiornamenti: bool,
@@ -61,6 +64,11 @@ impl Config {
         }
     }
 
+    /// Ingrandimento da usare: quello scelto, o 1.15 (un po' più grande del normale, per leggere senza sforzo).
+    pub fn zoom(&self) -> f32 {
+        if self.zoom <= 0.0 { 1.15 } else { self.zoom.clamp(0.75, 2.0) }
+    }
+
     /// L'ora del riassunto, se è scritta bene ("8:00" o "08:00").
     pub fn ora_riassunto(&self) -> Option<chrono::NaiveTime> {
         chrono::NaiveTime::parse_from_str(self.riassunto.trim(), "%H:%M").ok()
@@ -75,7 +83,11 @@ impl Config {
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Dip {
     pub nome: String,
+    /// Percorso del lockfile sul computer; per un progetto GitHub, il percorso dentro il repository.
     pub lockfile: String,
+    /// "utente/progetto" se il progetto si legge da GitHub invece che dal computer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub github: String,
     /// Se c'è (es. "origin/main"), il lockfile si legge da quel ramo con git invece che dalla cartella di lavoro:
     /// conta quello che è in produzione, non il ramo su cui stai lavorando.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -140,6 +152,9 @@ fn falso(b: &bool) -> bool {
 }
 fn zero(n: &u32) -> bool {
     *n == 0
+}
+fn zero_f(n: &f32) -> bool {
+    *n == 0.0
 }
 
 impl Fonte {
@@ -353,7 +368,7 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
         }
     }
 
-    let (falle, errori_dip) = dipendenze(&agent, &cfg);
+    let (falle, errori_dip) = dipendenze(&agent, &cfg, crate::github::token(dir).as_deref());
     for f in &falle {
         let chiave = format!("{}|{}|{}", f.repo, f.pacchetto, f.id);
         let livello = match f.gravita.as_str() {
@@ -445,6 +460,16 @@ pub fn tr_segnale(s: &str) -> String {
         "disservizio" => tr!("disservizio").into(),
         altro => altro.into(),
     }
+}
+
+/// Il lockfile di un progetto sul computer: il file stesso, o quello dentro la cartella indicata.
+pub fn lockfile_locale(percorso: &str) -> Option<String> {
+    let p = Path::new(percorso.trim().trim_matches('"'));
+    let ok = |f: &Path| f.is_file() && f.file_name().is_some_and(|n| n == "package-lock.json" || n == "pnpm-lock.yaml");
+    if ok(p) {
+        return Some(p.display().to_string());
+    }
+    ["pnpm-lock.yaml", "package-lock.json"].iter().map(|n| p.join(n)).find(|f| ok(f)).map(|f| f.display().to_string())
 }
 
 /// Le tue parole trovate, i segnali e il livello di un testo di quella fonte.
@@ -701,12 +726,17 @@ fn npm(t: &str) -> BTreeSet<(String, String)> {
     out
 }
 
-fn dipendenze(agent: &ureq::Agent, cfg: &Config) -> (Vec<Falla>, Vec<String>) {
+fn dipendenze(agent: &ureq::Agent, cfg: &Config, token: Option<&str>) -> (Vec<Falla>, Vec<String>) {
     let mut falle = vec![];
     let mut errori = vec![];
     let mut dettagli: HashMap<String, Value> = HashMap::new();
     for d in &cfg.dipendenze {
-        let testo = if d.ramo.is_empty() { fs::read_to_string(&d.lockfile).map_err(|e| e.to_string()) } else { da_git(&d.lockfile, &d.ramo) };
+        let testo = match (d.github.is_empty(), token) {
+            (false, Some(t)) => crate::github::leggi_lockfile(t, &d.github, &d.lockfile, &d.ramo),
+            (false, None) => Err(tr!("GitHub non è collegato").to_string()),
+            (true, _) if d.ramo.is_empty() => fs::read_to_string(&d.lockfile).map_err(|e| e.to_string()),
+            (true, _) => da_git(&d.lockfile, &d.ramo),
+        };
         let testo = match testo {
             Ok(t) => t,
             Err(e) => {
@@ -719,7 +749,7 @@ fn dipendenze(agent: &ureq::Agent, cfg: &Config) -> (Vec<Falla>, Vec<String>) {
             errori.push(tr!("{nome}: nessun pacchetto trovato in {file}", nome = d.nome, file = d.lockfile));
             continue;
         }
-        let cartella = Path::new(&d.lockfile).parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let cartella = if d.github.is_empty() { Path::new(&d.lockfile).parent().map(|p| p.display().to_string()).unwrap_or_default() } else { format!("github.com/{}", d.github) };
         for blocco in pacchetti.chunks(500) {
             let q: Vec<Value> = blocco.iter().map(|(n, v)| json!({"package": {"name": n, "ecosystem": "npm"}, "version": v})).collect();
             let risposta: Result<Value, String> = agent
@@ -960,6 +990,20 @@ mod test {
         assert_eq!(ferma.ferma(), Some(100));
         assert_eq!(Salute { ultima: Some(ora - 86_400), ..ferma.clone() }.ferma(), None);
         assert_eq!(Salute { errore: Some("x".into()), ..ferma }.ferma(), None, "una fonte rotta non è ferma: è rotta");
+    }
+
+    #[test]
+    fn progetto_locale_da_cartella_o_file() {
+        let dir = env::temp_dir().join(format!("radar-test-lock-{}", std::process::id()));
+        fs::create_dir_all(dir.join("sito")).unwrap();
+        fs::write(dir.join("sito").join("pnpm-lock.yaml"), "lockfileVersion: '9.0'").unwrap();
+        let cartella = dir.join("sito").display().to_string();
+        let file = lockfile_locale(&cartella).expect("dalla cartella trova il lockfile");
+        assert!(file.ends_with("pnpm-lock.yaml"));
+        assert_eq!(lockfile_locale(&file).as_deref(), Some(file.as_str()), "anche il file stesso va bene");
+        assert_eq!(lockfile_locale(&format!("\"{cartella}\"")), Some(file.clone()), "le virgolette di Esplora risorse si tolgono");
+        assert!(lockfile_locale(&dir.display().to_string()).is_none(), "una cartella senza lockfile non è un progetto");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
