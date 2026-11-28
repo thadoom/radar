@@ -137,12 +137,16 @@ pub fn messaggi(url: &str, titolo: &str, avvisi: &[Avviso]) -> Vec<Value> {
     if resto > 0 {
         righe.push(altre);
     }
-    // "livello" resta in italiano in ogni lingua: è un valore per gli script, non un testo da leggere.
-    let dati: Vec<Value> = avvisi
+    vec![json!({ "title": titolo, "text": format!("**{titolo}**\n{}", righe.join("\n")), "avvisi": dati(avvisi) })]
+}
+
+/// Gli avvisi come dati per gli script: webhook JSON generico e comandi delle mod.
+/// "livello" resta in italiano in ogni lingua: è un valore per gli script, non un testo da leggere.
+pub fn dati(avvisi: &[Avviso]) -> Vec<Value> {
+    avvisi
         .iter()
         .map(|a| json!({ "livello": LIVELLI[a.livello.min(2) as usize], "titolo": a.titolo, "link": a.link, "fonte": a.fonte, "perche": a.perche, "testo": a.testo }))
-        .collect();
-    vec![json!({ "title": titolo, "text": format!("**{titolo}**\n{}", righe.join("\n")), "avvisi": dati })]
+        .collect()
 }
 
 fn discord(url: &str) -> bool {

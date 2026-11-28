@@ -176,7 +176,20 @@ radar --importa radar-fonti.json
 
 In `%APPDATA%\Radar` su Windows, in `~/.config/radar` altrove: `fonti.toml` per la configurazione e `stato.json` per le notizie degli ultimi 30 giorni e cosa hai già letto. Per un'altra cartella: `radar C:\percorso\cartella` oppure la variabile `RADAR_DIR`.
 
+### Mod
+
+Una mod è una cartella dentro `mod/`, nella cartella dei dati, con un file `mod.toml`. Può:
+
+- aggiungere **segnali**: frasi che alzano il livello di una notizia ("ransomware" rende urgente una notizia che tocca le tue parole);
+- portare un **pacchetto** di fonti e parole, da aggiungere con un clic;
+- eseguire **comandi** quando arrivano notizie, a ogni controllo o al riassunto: il programma riceve un JSON sullo stdin e fa quello che vuoi (mandarlo su Telegram, scriverlo in un file, aprire un ticket).
+
+Le mod partono spente e si accendono una per una in **Fonti e impostazioni → Mod**, che dice in arancione quali eseguono comandi. `radar --prova-mod nome` le prova con dati finti. In [`mod-esempi/`](mod-esempi) ce ne sono tre da copiare: segnali sul ransomware, un pacchetto di fonti di sicurezza italiane, e l'invio a Telegram.
+
+Come farne una, per persone e agenti AI: [AGENTS.md](AGENTS.md).
+
 ### Aggiornamenti
+
 
 Una volta al giorno Radar chiede a GitHub qual è l'ultima release (una sola richiesta a `api.github.com`, senza dati tuoi). Se ce n'è una più nuova, in alto compare "Versione X disponibile": un clic scarica l'eseguibile, lo mette al posto di quello in uso e riavvia. Come servizio su Linux si aggiorna e riparte da solo. `radar --aggiorna` fa lo stesso a mano, e `aggiornamenti = false` lo spegne.
 
@@ -211,6 +224,8 @@ cargo clippy --all-targets
 | `src/finestra.rs` | la finestra ([egui](https://github.com/emilk/egui), icone [Phosphor](https://phosphoricons.com)) |
 | `src/lingua.rs` | le lingue: `tr!("testo italiano")` cerca la traduzione in `lang/xx.toml` |
 | `src/aggiorna.rs` | controlla l'ultima release e sostituisce l'eseguibile |
+| `src/moduli.rs` | le mod: segnali, pacchetti, comandi sugli eventi |
+| `src/github.rs` | repository e lockfile dall'API di GitHub |
 | `src/main.rs` | sceglie tra finestra, `--giro`, `--servizio` e le altre opzioni |
 
 `cargo test` controlla anche che `lang/en.toml` traduca ogni testo del codice. A ogni release pubblicata, GitHub Actions compila gli eseguibili per Windows e Linux e li attacca alla release.

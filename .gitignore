@@ -5,3 +5,4 @@ stato.json
 errore.txt
 *.bak
 github.token
+__pycache__/

@@ -1,0 +1,20 @@
+# Una mod fatta solo di segnali: frasi che alzano il livello di una notizia.
+nome = "Ransomware e furti di dati"
+descrizione = "Rende urgente il ransomware e importanti i furti di dati, se toccano le tue parole."
+autore = "Radar"
+versione = "1.0"
+
+[[segnale]]
+nome = "ransomware"
+frasi = ["ransomware", "lockbit", "akira", "blackcat", "alphv", "clop", "play ransomware"]
+livello = "urgente"            # una tua parola + ransomware = urgente
+
+[[segnale]]
+nome = "furto di dati"
+frasi = ["data breach", "data leak", "leaked credentials", "violazione di dati", "furto di dati", "data exfiltration"]
+livello = "importante"
+
+[[segnale]]
+nome = "phishing"
+frasi = ["phishing", "smishing", "credential harvesting"]
+# senza livello: è solo un'etichetta che dice perché la notizia ti riguarda

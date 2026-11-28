@@ -40,6 +40,9 @@ pub struct Config {
     /// false = non controllare se esce una versione nuova di Radar.
     #[serde(default = "vero", skip_serializing_if = "Clone::clone")]
     pub aggiornamenti: bool,
+    /// Le mod accese, per nome della cartella in mod/. Partono tutte spente.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mod_accese: Vec<String>,
     /// Parole che rendono importante un post di una fonte con l'allerta accesa.
     #[serde(default, alias = "stack")]
     pub parole: Vec<String>,
@@ -192,6 +195,9 @@ pub struct Stato {
     /// Avvisi che il webhook non ha ancora accettato: si riprovano al giro dopo.
     #[serde(default)]
     pub da_mandare: Vec<Avviso>,
+    /// Gli errori dei comandi delle mod all'ultimo controllo.
+    #[serde(default)]
+    pub errori_mod: Vec<String>,
     /// Giorno (AAAA-MM-GG, ora locale) dell'ultimo riassunto mandato.
     #[serde(default)]
     pub riassunto_del: Option<String>,
@@ -311,6 +317,7 @@ pub fn grave(g: &str) -> bool {
 /// Un giro completo: fonti, falle, avvisi. Parte dallo stato che riceve (così i "letto" restano) e lo salva.
 pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
     let cfg = config(dir)?;
+    crate::moduli::imposta(dir, &cfg.mod_accese);
     riclassifica(&cfg, &mut st);
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(40))).build().into();
     let ora = adesso();
@@ -394,6 +401,14 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
     st.avviato = true;
     st.ultimo_giro = Some(ora);
     st.voci.retain(|_, v| ora - v.visto < GIORNI_MEMORIA * 86_400);
+    // Le mod sentono gli stessi avvisi del webhook, poi un riepilogo del controllo.
+    st.errori_mod.clear();
+    if !avvisi.is_empty() {
+        st.errori_mod.extend(crate::moduli::evento("notizie", crate::moduli::json_avvisi(&avvisi)));
+    }
+    let nuove = st.voci.values().filter(|v| v.visto == ora).count();
+    let rotte = st.fonti.values().filter(|s| s.errore.is_some()).count();
+    st.errori_mod.extend(crate::moduli::evento("giro", json!({ "nuove": nuove, "falle": st.falle.len(), "fonti_rotte": rotte })));
     // Gli avvisi restano in coda finché il webhook non li accetta: Discord giù per un'ora non fa perdere niente.
     // Se un invio a più messaggi si ferma a metà, al giro dopo i primi possono arrivare due volte: meglio di perderli.
     if let Some(url) = cfg.webhook() {
@@ -410,14 +425,17 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
             }
         }
     }
-    if let (Some(url), Some(alle)) = (cfg.webhook(), cfg.ora_riassunto()) {
+    if let Some(alle) = cfg.ora_riassunto() {
         let adesso_qui = chrono::Local::now();
         let oggi = adesso_qui.format("%Y-%m-%d").to_string();
         if !primo && adesso_qui.time() >= alle && st.riassunto_del.as_deref() != Some(&oggi) {
             let (titolo, lista) = riassunto(&st, ora);
-            match manda(&agent, &url, &titolo, &lista) {
-                Ok(()) => st.riassunto_del = Some(oggi),
-                Err(e) => st.errore_webhook = Some(e),
+            let mut dati = crate::moduli::json_avvisi(&lista);
+            dati["titolo"] = json!(titolo);
+            st.errori_mod.extend(crate::moduli::evento("riassunto", dati));
+            match cfg.webhook().map(|url| manda(&agent, &url, &titolo, &lista)) {
+                Some(Err(e)) => st.errore_webhook = Some(e), // si riprova al giro dopo
+                _ => st.riassunto_del = Some(oggi),
             }
         }
     }
@@ -479,8 +497,20 @@ fn classifica(cfg: &Config, f: &Fonte, testo: &str) -> (Vec<String>, Vec<String>
     if f.tipo == "kev" && !segnali.iter().any(|s| s == "sfruttata") {
         segnali.insert(0, "sfruttata".into()); // il catalogo KEV elenca solo falle già sfruttate
     }
-    let prio = priorita(f, !tocca.is_empty(), &segnali);
+    let dalle_mod = crate::moduli::segnali(testo);
+    for s in &dalle_mod {
+        if !segnali.contains(&s.nome) {
+            segnali.push(s.nome.clone());
+        }
+    }
+    let prio = alza_con_mod(priorita(f, !tocca.is_empty(), &segnali), !tocca.is_empty(), &dalle_mod);
     (tocca, segnali, prio)
+}
+
+/// Un segnale di una mod con un livello lo impone come minimo: sempre se la notizia ha una tua parola,
+/// anche senza se la mod lo chiede (anche_senza_parole).
+fn alza_con_mod(prio: u8, tocca: bool, segnali: &[crate::moduli::Segnale]) -> u8 {
+    segnali.iter().filter(|s| tocca || s.anche_senza_parole).filter_map(|s| s.livello()).fold(prio, u8::min)
 }
 
 /// Rifà livello, parole e sezione delle notizie già salvate con la configurazione di adesso:
@@ -519,8 +549,13 @@ pub fn importa(cfg: &mut Config, testo: &str) -> Result<(usize, usize), String> 
             _ => return Err(tr!("non è una configurazione di Radar ({e})", e = e_json)),
         },
     };
+    Ok(unisci(cfg, pacco.fonti, pacco.parole))
+}
+
+/// Aggiunge le fonti (per indirizzo) e le parole che cfg non ha già. Torna quante fonti e quante parole.
+pub fn unisci(cfg: &mut Config, nuove_fonti: Vec<Fonte>, nuove_parole: Vec<String>) -> (usize, usize) {
     let mut fonti = 0;
-    for mut f in pacco.fonti {
+    for mut f in nuove_fonti {
         if f.url.trim().is_empty() || cfg.fonte.iter().any(|x| x.url == f.url) {
             continue;
         }
@@ -531,13 +566,13 @@ pub fn importa(cfg: &mut Config, testo: &str) -> Result<(usize, usize), String> 
         fonti += 1;
     }
     let mut parole = 0;
-    for p in pacco.parole {
+    for p in nuove_parole {
         if !p.trim().is_empty() && !cfg.parole.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
             cfg.parole.push(p);
             parole += 1;
         }
     }
-    Ok((fonti, parole))
+    (fonti, parole)
 }
 
 /// 0 urgente: una tua parola in una falla già sfruttata (KEV, zero-day).
@@ -1007,7 +1042,18 @@ mod test {
     }
 
     #[test]
+    fn segnali_delle_mod() {
+        let s = |livello: &str, senza: bool| crate::moduli::Segnale { nome: "ransomware".into(), frasi: vec![], livello: livello.into(), anche_senza_parole: senza };
+        assert_eq!(alza_con_mod(2, true, &[s("urgente", false)]), 0, "con una tua parola il segnale urgente vale");
+        assert_eq!(alza_con_mod(2, false, &[s("urgente", false)]), 2, "senza le tue parole no, se la mod non lo chiede");
+        assert_eq!(alza_con_mod(3, false, &[s("importante", true)]), 1, "anche_senza_parole alza comunque");
+        assert_eq!(alza_con_mod(0, true, &[s("importante", false)]), 0, "un segnale non abbassa mai il livello");
+        assert_eq!(alza_con_mod(2, true, &[s("", false)]), 2, "senza livello è solo un'etichetta");
+    }
+
+    #[test]
     fn html_pulito() {
+
 
         assert_eq!(pulisci("<p>Ciao &amp; <b>mondo</b></p>"), "Ciao & mondo");
         assert_eq!(entita("A &日本語のテキスト; & é&;"), "A &日本語のテキスト; & é&;", "caratteri di più byte dopo & non devono mandare in crash");

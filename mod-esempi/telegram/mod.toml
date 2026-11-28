@@ -1,0 +1,13 @@
+# Una mod con comandi: Radar la lancia quando arrivano notizie e al riassunto, con il JSON sullo stdin.
+nome = "Telegram"
+descrizione = "Manda le notizie nuove e il riassunto quotidiano a una chat Telegram, tramite un bot."
+autore = "Radar"
+versione = "1.0"
+
+[[comando]]
+quando = "notizie"
+esegui = "python telegram.py"
+
+[[comando]]
+quando = "riassunto"
+esegui = "python telegram.py"

@@ -4,6 +4,8 @@
 //!   radar --servizio        controlla da solo all'intervallo di fonti.toml, per sempre (systemd su Linux)
 //!   radar --prova-webhook   manda tre avvisi finti al webhook per vedere come arrivano
 //!   radar --aggiorna        scarica e installa l'ultima versione, se è più nuova
+//!   radar --prova-mod nome  esegue i comandi di una mod con dati finti
+
 //! Compilato con --no-default-features non c'è la finestra e senza argomenti parte --servizio.
 //! Configurazione e stato stanno in %APPDATA%\Radar (Windows) o ~/.config/radar; RADAR_DIR o un argomento li spostano.
 #![cfg_attr(all(not(test), feature = "finestra"), windows_subsystem = "windows")]
@@ -11,6 +13,7 @@
 
 #[macro_use]
 mod lingua;
+mod moduli;
 mod aggiorna;
 mod avvisi;
 #[cfg(feature = "finestra")]
@@ -32,7 +35,9 @@ fn main() {
         unsafe { AttachConsole(u32::MAX) }; // ATTACH_PARENT_PROCESS; senza una console non succede niente
     }
     let dir = cartella();
-    lingua::imposta(&motore::config(&dir).map(|c| c.lingua).unwrap_or_default(), &dir);
+    let cfg_avvio = motore::config(&dir).unwrap_or_default();
+    lingua::imposta(&cfg_avvio.lingua, &dir);
+    moduli::imposta(&dir, &cfg_avvio.mod_accese);
     aggiorna::pulisci();
     let opzione = |x: &str| env::args().any(|a| a == x);
     if opzione("--aggiorna") {
@@ -73,6 +78,45 @@ fn main() {
     }
     // --esporta [file] e --importa file: fonti e parole in JSON, da passare a qualcun altro.
     let dopo = |x: &str| env::args().skip_while(|a| a != x).nth(1);
+    // --prova-mod nome: esegue i comandi della mod con dati finti, anche se è spenta. Serve a chi la scrive.
+    if opzione("--prova-mod") {
+        let Some(id) = dopo("--prova-mod") else {
+            eprintln!("{}", tr!("uso: radar --prova-mod nome-della-cartella"));
+            std::process::exit(2);
+        };
+        let (mods, errori) = moduli::trova(&dir);
+        let Some(m) = mods.into_iter().find(|m| m.id == id) else {
+            eprintln!("{}", tr!("Non trovo la mod \"{id}\" in {dir}", id = id, dir = dir.join("mod").display()));
+            for e in errori {
+                eprintln!("{e}");
+            }
+            std::process::exit(1);
+        };
+        println!("{} {} · {} segnali, {} fonti, {} comandi", m.nome, m.versione, m.segnali.len(), m.fonti.len(), m.comandi.len());
+        let finti = [avvisi::Avviso { livello: 0, titolo: "CVE-2026-0001 nginx: prova".into(), link: "https://github.com/thadoom/radar".into(), fonte: "Radar".into(), perche: vec!["nginx".into()], testo: tr!("Una notizia finta per provare la mod.").into() }];
+        let mut esito = 0;
+        for c in &m.comandi {
+            let mut dati = match c.quando.as_str() {
+                "giro" => serde_json::json!({ "nuove": 1, "falle": 0, "fonti_rotte": 0 }),
+                "riassunto" => {
+                    let mut d = moduli::json_avvisi(&finti);
+                    d["titolo"] = serde_json::json!("Riassunto di oggi: 1 notizia importante, 3 da leggere");
+                    d
+                }
+                _ => moduli::json_avvisi(&finti),
+            };
+            dati["evento"] = serde_json::json!(c.quando);
+            dati["mod"] = serde_json::json!(m.id);
+            match moduli::esegui(&m, c, &dati.to_string()) {
+                Ok(()) => println!("ok   [{}] {}", c.quando, c.esegui),
+                Err(e) => {
+                    println!("NO   [{}] {e}", c.quando);
+                    esito = 1;
+                }
+            }
+        }
+        std::process::exit(esito);
+    }
     if opzione("--esporta") {
         let esito = motore::config(&dir).map(|c| motore::esporta(&c)).and_then(|j| match dopo("--esporta") {
             Some(f) => fs::write(&f, j).map(|_| eprintln!("{}", tr!("Salvato {file}", file = f))).map_err(|e| e.to_string()),
@@ -150,7 +194,7 @@ fn servizio(dir: &Path) -> ! {
 fn cartella() -> PathBuf {
     // il primo argomento libero è la cartella, ma non il file che segue --esporta o --importa
     let args: Vec<String> = env::args().skip(1).collect();
-    let libero = args.iter().enumerate().find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--esporta" | "--importa"))).map(|(_, a)| a.clone());
+    let libero = args.iter().enumerate().find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--esporta" | "--importa" | "--prova-mod"))).map(|(_, a)| a.clone());
     let d: PathBuf = if let Some(a) = libero {
         a.into()
     } else if let Ok(d) = env::var("RADAR_DIR") {

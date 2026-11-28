@@ -1,6 +1,6 @@
 //! La finestra di Radar (egui). Il lavoro vero sta in motore.rs, gli avvisi in avvisi.rs.
 
-use crate::{aggiorna, avvisi, github, lingua};
+use crate::{aggiorna, avvisi, github, lingua, moduli};
 
 
 use crate::motore::*;
@@ -151,6 +151,8 @@ struct App {
     gh_mostra: usize,
     /// Il repository di cui si sta cercando il lockfile, per la rotellina sulla sua riga.
     gh_in_prova: Option<String>,
+    /// Le mod nella cartella mod/ e gli errori di lettura, lette entrando in Impostazioni.
+    mod_trovate: Option<(Vec<moduli::Mod>, Vec<String>)>,
     gh_lavoro: Option<mpsc::Receiver<EsitoGithub>>,
     prova: Option<mpsc::Receiver<Result<(), String>>>,
     /// Versione nuova trovata su GitHub, e i lavori in corso per cercarla e installarla.
@@ -174,6 +176,8 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext, dir: PathBuf) -> Self {
         caratteri(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx); // per i loghi SVG dei linguaggi
+
         let mut v = egui::Visuals::dark();
         v.panel_fill = INSET; // barra e menu fanno una L scura attorno al contenuto, che sta un gradino più in luce
         v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
@@ -251,6 +255,7 @@ impl App {
             gh_vista: 0,
             gh_mostra: REPO_PAGINA,
             gh_in_prova: None,
+            mod_trovate: None,
             gh_lavoro: None,
             prova: None,
             nuova: None,
@@ -322,6 +327,9 @@ impl App {
     }
 
     fn vai(&mut self, v: Vista) {
+        if v == Vista::Impostazioni {
+            self.mod_trovate = None;
+        }
         self.vista = v;
         self.cerca.clear();
         self.sel = None;
@@ -1714,6 +1722,64 @@ impl App {
             }
         }
 
+        // Mod: cartelle in mod/ con un mod.toml; si accendono una per una
+        titolo_sezione(ui, ic::PUZZLE_PIECE, tr!("Mod"), tr!("Aggiungono segnali che alzano il livello, pacchetti di fonti e parole, e comandi da eseguire quando arrivano notizie. Ognuna è una cartella dentro mod/, con un mod.toml. Partono spente. Come farne una: AGENTS.md su GitHub."));
+        if self.mod_trovate.is_none() {
+            self.mod_trovate = Some(moduli::trova(&self.dir)); // si rilegge entrando in Impostazioni o con Ricarica, non a ogni fotogramma
+        }
+        let (mods, errori_mod) = self.mod_trovate.clone().unwrap_or_default();
+        let mut commuta: Option<String> = None;
+        let mut pacchetto: Option<usize> = None;
+        if mods.is_empty() {
+            vuoto(ui, ic::PUZZLE_PIECE, tr!("Nessuna mod."), &tr!("Copia la cartella di una mod in {dir} e premi Ricarica.", dir = self.dir.join("mod").display()));
+        } else {
+            gruppo(ui, tr!("Mod installate"), mods.len(), None, |ui| {
+                for (i, m) in mods.iter().enumerate() {
+                    let (tocca, aggiungi) = riga_mod(ui, m, cfg.mod_accese.contains(&m.id));
+                    if tocca {
+                        commuta = Some(m.id.clone());
+                    }
+                    if aggiungi {
+                        pacchetto = Some(i);
+                    }
+                }
+            });
+        }
+        if let Some(id) = commuta {
+            let nome = mods.iter().find(|m| m.id == id).map(|m| m.nome.clone()).unwrap_or_default();
+            if cfg.mod_accese.contains(&id) {
+                cfg.mod_accese.retain(|x| *x != id);
+                msg = Some((true, tr!("{m} spenta", m = nome)));
+            } else {
+                cfg.mod_accese.push(id);
+                msg = Some((true, tr!("{m} accesa: vale dal prossimo controllo", m = nome)));
+            }
+            cambiato = true;
+        }
+        if let Some(i) = pacchetto {
+            let m = &mods[i];
+            let (nf, np) = unisci(&mut cfg, m.fonti.clone(), m.parole.clone());
+            msg = Some((true, esito_import(nf, np)));
+            self.parole_txt = cfg.parole.join(", ");
+            cambiato = nf + np > 0;
+            leggi_subito = nf > 0;
+        }
+        for e in errori_mod.iter().chain(&self.st.errori_mod) {
+            ui.add_space(6.0);
+            ui.label(RichText::new(tr!("{i}  {e}", i = ic::WARNING, e = e)).font(f(13.0)).color(DANGER));
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.add(bottone(ic::FOLDER_OPEN, tr!("Apri la cartella delle mod"))).clicked() {
+                let cartella = self.dir.join("mod");
+                let _ = fs::create_dir_all(&cartella);
+                let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(&cartella).spawn();
+            }
+            if ui.add(bottone(ic::ARROWS_CLOCKWISE, tr!("Ricarica"))).clicked() {
+                self.mod_trovate = None;
+            }
+        });
+
         // Condividi
         titolo_sezione(ui, ic::SHARE_NETWORK, tr!("Condividi la configurazione"), tr!("Fonti e parole in un file JSON da passare a qualcuno. Il webhook e i progetti restano qui. Per importare trascina un file .json (o un fonti.toml) sulla finestra, oppure incollalo sotto."));
         ui.horizontal(|ui| {
@@ -1761,6 +1827,7 @@ impl App {
         if cambiato {
             match salva_config(&self.dir, &cfg) {
                 Ok(()) => {
+                    moduli::imposta(&self.dir, &cfg.mod_accese);
                     riclassifica(&cfg, &mut self.st);
                     self.salva();
                     self.cfg = Ok(cfg);
@@ -2391,7 +2458,45 @@ fn riga_voce(ui: &mut egui::Ui, id: Id, nome: &str, meta: &str, colore: Color32,
     (via, commuta)
 }
 
-/// Il colore che GitHub dà al linguaggio, per il pallino accanto al nome. Grigio per quelli che non conosco.
+/// Il logo del linguaggio (Simple Icons, CC0), bianco: si colora con tint(). None se non c'è.
+fn logo_linguaggio(l: &str) -> Option<egui::Image<'static>> {
+    macro_rules! svg {
+        ($f:literal) => {
+            (concat!("bytes://linguaggi/", $f, ".svg"), include_bytes!(concat!("../assets/linguaggi/", $f, ".svg")).as_slice())
+        };
+    }
+    let (uri, byte): (&'static str, &'static [u8]) = match l {
+        "TypeScript" => svg!("typescript"),
+        "JavaScript" => svg!("javascript"),
+        "Rust" => svg!("rust"),
+        "Python" => svg!("python"),
+        "Go" => svg!("go"),
+        "HTML" => svg!("html5"),
+        "CSS" => svg!("css3"),
+        "SCSS" | "Sass" => svg!("sass"),
+        "Vue" => svg!("vuedotjs"),
+        "Svelte" => svg!("svelte"),
+        "Astro" => svg!("astro"),
+        "MDX" => svg!("mdx"),
+        "Shell" | "PowerShell" => svg!("gnubash"),
+        "PHP" => svg!("php"),
+        "Java" => svg!("openjdk"),
+        "Kotlin" => svg!("kotlin"),
+        "Swift" => svg!("swift"),
+        "Dart" => svg!("dart"),
+        "C#" => svg!("dotnet"),
+        "C++" => svg!("cplusplus"),
+        "C" => svg!("c"),
+        "Ruby" => svg!("ruby"),
+        "Lua" => svg!("lua"),
+        "Dockerfile" => svg!("docker"),
+        "GDScript" => svg!("godotengine"),
+        _ => return None,
+    };
+    Some(egui::Image::new(egui::ImageSource::Bytes { uri: uri.into(), bytes: egui::load::Bytes::Static(byte) }))
+}
+
+/// Il colore che GitHub dà al linguaggio. I colori troppo scuri per il fondo nero si schiariscono.
 fn colore_linguaggio(l: &str) -> Color32 {
     let hex = match l {
         "TypeScript" => 0x3178c6,
@@ -2421,7 +2526,9 @@ fn colore_linguaggio(l: &str) -> Color32 {
         "GDScript" => 0x355570,
         _ => 0x8b949e,
     };
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+    let c = Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let luce = (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0;
+    if luce < 0.35 { mix(c, FG, 0.45) } else { c }
 }
 
 /// Un repository nell'elenco di GitHub: casella, proprietario/nome, Pubblico o Privato, descrizione;
@@ -2473,17 +2580,95 @@ fn riga_repo(ui: &mut egui::Ui, r: &github::Repo, seguito: bool, in_prova: bool)
     let g = una_riga(ui, LayoutJob::single_section(descrizione, tf(f(13.0), if r.descrizione.is_empty() { SPENTO } else { MUTED })), largo);
     p.galley(pos2(x, rect.top() + 36.0), g, MUTED);
 
-    // a destra: linguaggio sopra, aggiornato sotto
+    // a destra: il logo del linguaggio (il nome compare al passaggio), sotto quando è stato aggiornato
     let dx = rect.right() - 16.0;
     if !r.linguaggio.is_empty() {
-        let g = ui.fonts(|fo| fo.layout_no_wrap(r.linguaggio.clone(), f(13.0), FG));
-        let gx = dx - g.size().x;
-        p.circle_filled(pos2(gx - 10.0, rect.top() + 21.0), 5.0, colore_linguaggio(&r.linguaggio));
-        p.galley(pos2(gx, rect.top() + 21.0 - g.size().y / 2.0), g, FG);
+        let colore = colore_linguaggio(&r.linguaggio);
+        match logo_linguaggio(&r.linguaggio) {
+            Some(img) => {
+                let zona = Rect::from_center_size(pos2(dx - 11.0, rect.top() + 21.0), vec2(22.0, 22.0));
+                img.tint(colore).paint_at(ui, zona);
+                ui.interact(zona, id.with("ling"), Sense::hover()).on_hover_text(&r.linguaggio);
+            }
+            None => {
+                let g = ui.fonts(|fo| fo.layout_no_wrap(r.linguaggio.clone(), f(13.0), FG));
+                let gx = dx - g.size().x;
+                p.circle_filled(pos2(gx - 10.0, rect.top() + 21.0), 5.0, colore);
+                p.galley(pos2(gx, rect.top() + 21.0 - g.size().y / 2.0), g, FG);
+            }
+        }
     }
     let g = ui.fonts(|fo| fo.layout_no_wrap(tr!("aggiornato {quando}", quando = quando_data(&r.aggiornato)), f(12.0), SPENTO));
     p.galley(pos2(dx - g.size().x, rect.top() + 44.0 - g.size().y / 2.0), g, SPENTO);
     resp.clicked()
+}
+
+/// Una mod: casella per accenderla, nome, versione e autore, descrizione, e cosa porta (segnali, fonti, comandi).
+/// Torna (casella cliccata, "Aggiungi fonti e parole" cliccato).
+fn riga_mod(ui: &mut egui::Ui, m: &moduli::Mod, accesa: bool) -> (bool, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::hover());
+    let id = Id::new(("mod", &m.id));
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = ui.ctx().animate_bool_with_time(id.with("h"), ui.rect_contains_pointer(rect), HOVER);
+    let s = ui.ctx().animate_bool_with_time(id.with("s"), accesa, CAMBIO);
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 0, mix(SUBTLE.gamma_multiply(h), ACCENT.gamma_multiply(0.06), s));
+    p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, FILO));
+    if s > 0.0 {
+        p.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), 0, ACCENT.gamma_multiply(s));
+    }
+    let casella = Rect::from_center_size(pos2(rect.left() + 28.0, rect.top() + 22.0), vec2(18.0, 18.0));
+    p.rect_filled(casella, 4, mix(CANVAS, ACCENT, s));
+    p.rect_stroke(casella, 4, Stroke::new(1.0, mix(mix(BORDO, MUTED, h), ACCENT, s)), StrokeKind::Inside);
+    if s > 0.01 {
+        p.text(casella.center(), Align2::CENTER_CENTER, ic::CHECK, f(13.0), Color32::WHITE.gamma_multiply(s));
+    }
+
+    let x = rect.left() + 52.0;
+    let largo = rect.width() - 52.0 - 230.0;
+    let mut job = LayoutJob::default();
+    job.append(&m.nome, 0.0, tf(fs(14.5), FG));
+    let mut chi = vec![];
+    if !m.versione.is_empty() {
+        chi.push(m.versione.clone());
+    }
+    if !m.autore.is_empty() {
+        chi.push(tr!("di {a}", a = m.autore));
+    }
+    if !chi.is_empty() {
+        job.append(&format!("   {}", chi.join("  ·  ")), 0.0, tf(f(12.5), SPENTO));
+    }
+    p.galley(pos2(x, rect.top() + 12.0), una_riga(ui, job, largo), FG);
+    let descrizione = if m.descrizione.is_empty() { tr!("Nessuna descrizione").to_string() } else { m.descrizione.clone() };
+    p.galley(pos2(x, rect.top() + 34.0), una_riga(ui, LayoutJob::single_section(descrizione, tf(f(13.0), MUTED)), largo), MUTED);
+
+    // cosa porta, come etichette: chi la accende vede subito se esegue programmi
+    let mut etichette: Vec<(String, Color32)> = vec![];
+    if !m.segnali.is_empty() {
+        etichette.push((tr!("{i} {n} segnali", i = ic::LIGHTNING, n = m.segnali.len()), MUTED));
+    }
+    if !m.fonti.is_empty() || !m.parole.is_empty() {
+        etichette.push((tr!("{i} {f} fonti, {p} parole", i = ic::RSS_SIMPLE, f = m.fonti.len(), p = m.parole.len()), MUTED));
+    }
+    if !m.comandi.is_empty() {
+        etichette.push((tr!("{i} esegue comandi", i = ic::TERMINAL), ATTENTION));
+    }
+    let mut ex = x;
+    for (t, c) in etichette {
+        let g = ui.fonts(|fo| fo.layout_no_wrap(t, f(11.5), c));
+        let pill = Rect::from_min_size(pos2(ex, rect.top() + 55.0), vec2(g.size().x + 16.0, 21.0));
+        p.rect_stroke(pill, 10, Stroke::new(1.0, c.gamma_multiply(0.45)), StrokeKind::Inside);
+        p.galley(pos2(pill.left() + 8.0, pill.center().y - g.size().y / 2.0), g, c);
+        ex = pill.right() + 6.0;
+    }
+
+    let mut aggiungi = false;
+    if !m.fonti.is_empty() || !m.parole.is_empty() {
+        let b = Rect::from_min_size(pos2(rect.right() - 216.0, rect.center().y - 15.0), vec2(200.0, 30.0));
+        // in un ui figlio: ui.put sposterebbe il punto in cui parte la riga dopo
+        aggiungi = ui.new_child(egui::UiBuilder::new().max_rect(b)).add_sized(b.size(), bottone(ic::DOWNLOAD_SIMPLE, tr!("Aggiungi fonti e parole"))).clicked();
+    }
+    (resp.clicked() && !aggiungi, aggiungi)
 }
 
 /// Bottone normale con l'icona prima del testo.

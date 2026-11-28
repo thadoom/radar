@@ -172,7 +172,20 @@ radar --importa radar-fonti.json
 
 In `%APPDATA%\Radar` on Windows, `~/.config/radar` elsewhere: `fonti.toml` for the configuration and `stato.json` for the last 30 days of items and what you've read. For another folder: `radar C:\path\folder` or the `RADAR_DIR` variable.
 
+### Mods
+
+A mod is a folder inside `mod/`, in the data folder, with a `mod.toml` file. It can:
+
+- add **signals**: phrases that raise an item's level ("ransomware" makes an item that touches your words urgent);
+- bring a **pack** of sources and words, added with one click;
+- run **commands** when items arrive, after every check or at the daily summary: the program gets a JSON document on stdin and does whatever you want (send it to Telegram, write it to a file, open a ticket).
+
+Mods start switched off and are turned on one by one in **Sources and settings → Mods**, which shows in orange the ones that run commands. `radar --prova-mod name` tests them with fake data. [`mod-esempi/`](mod-esempi) has three to copy: ransomware signals, a pack of Italian security sources, and sending to Telegram.
+
+How to make one, for people and AI agents: [AGENTS.md](AGENTS.md).
+
 ### Updates
+
 
 Once a day Radar asks GitHub for the latest release (one request to `api.github.com`, with none of your data). If there's a newer one, "Version X available" appears at the top: one click downloads the executable, swaps it for the one in use and restarts. As a Linux service it updates and restarts by itself. `radar --aggiorna` does the same by hand, and `aggiornamenti = false` turns it off.
 
@@ -209,6 +222,8 @@ The code is written in Italian, comments included.
 | `src/finestra.rs` | the window ([egui](https://github.com/emilk/egui), [Phosphor](https://phosphoricons.com) icons) |
 | `src/lingua.rs` | languages: `tr!("Italian text")` looks up the translation in `lang/xx.toml` |
 | `src/aggiorna.rs` | checks the latest release and replaces the executable |
+| `src/moduli.rs` | mods: signals, packs, commands on events |
+| `src/github.rs` | repositories and lockfiles from the GitHub API |
 | `src/main.rs` | picks between the window, `--giro`, `--servizio` and the other options |
 
 `cargo test` also checks that `lang/en.toml` translates every text in the code. For every published release, GitHub Actions builds the Windows and Linux executables and attaches them to the release.

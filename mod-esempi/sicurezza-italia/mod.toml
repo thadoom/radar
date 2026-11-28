@@ -1,0 +1,30 @@
+# Una mod pacchetto: fonti e parole da aggiungere con un clic ("Aggiungi fonti e parole" in Impostazioni).
+nome = "Sicurezza in Italia"
+descrizione = "Gli avvisi del CSIRT nazionale e del CERT-AGID, le falle sfruttate del catalogo CISA, le notizie di Agenda Digitale."
+autore = "Radar"
+versione = "1.0"
+parole = ["spid", "pec", "pagopa", "cie"]
+
+[[fonte]]
+nome = "CSIRT Italia"
+url = "https://www.acn.gov.it/portale/feedrss/-/journal/rss/20119/723192"
+sezione = "Sicurezza"
+allerta = true
+
+[[fonte]]
+nome = "CERT-AGID"
+url = "https://cert-agid.gov.it/feed/"
+sezione = "Sicurezza"
+allerta = true
+
+[[fonte]]
+nome = "CISA KEV"
+url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+sezione = "Sicurezza"
+tipo = "kev"
+allerta = true
+
+[[fonte]]
+nome = "Agenda Digitale, sicurezza"
+url = "https://www.agendadigitale.eu/sicurezza/feed/"
+sezione = "Notizie"

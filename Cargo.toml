@@ -16,11 +16,12 @@ toml = "0"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 eframe = { version = "0.31", optional = true }
 egui-phosphor = { version = "0.9", default-features = false, features = ["regular"], optional = true }
+egui_extras = { version = "0.31", default-features = false, features = ["svg"], optional = true }
 
 [features]
 # La finestra. Per un server senza schermo: cargo build --release --no-default-features
 default = ["finestra"]
-finestra = ["dep:eframe", "dep:egui-phosphor"]
+finestra = ["dep:eframe", "dep:egui-phosphor", "dep:egui_extras"]
 
 [profile.release]
 opt-level = "s"
