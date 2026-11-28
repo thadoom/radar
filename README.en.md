@@ -71,7 +71,7 @@ cargo build --release --no-default-features   # service only, no graphics librar
 - **To read** opens with a sentence about where things stand ("3 things to look at now."), then the urgent and important items, then the rest by section. If nothing new matters, it shows this week's important items you've already read.
 - Hovering an item shows its actions: open, copy link, mark as read and **fewer items like this**. The last one opens a menu to remove the word that raised it, keep only items with your words from that source, or pause the source. Clicking the row opens the article.
 - **To fix** collects important items and serious vulnerabilities in your projects; **Dependency vulnerabilities** has the package-by-package detail, with the minimum version that fixes it and a button that copies update instructions.
-- A source that responds but hasn't published for more than 60 days shows up at the top as "quiet for months": often a feed that moved without notice.
+- A source that responds but hasn't published for more than 60 days is marked in orange in the source list ("Nothing new for N days"): sometimes a feed that moved without notice, sometimes just a blog that rarely posts. Only sources that don't respond appear at the top.
 - Text starts a little larger than normal. Settings has four sizes; `Ctrl +` and `Ctrl −` zoom on the fly.
 - The logo in the top left is a small radar: the hand turns while it reads your sources, and when idle an arc shows how long until the next check.
 

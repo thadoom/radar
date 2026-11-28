@@ -340,6 +340,11 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
                     if (!f.solo_se.is_empty() && parole(&f.solo_se, &testo).is_empty()) || !parole(&f.escludi, &testo).is_empty() {
                         continue;
                     }
+                    // un articolo di più di 30 giorni fa (feed con tutto l'archivio) non si salva e non dà avvisi:
+                    // tieni_recenti lo toglierebbe comunque, e al giro dopo tornerebbe "nuovo" a ogni controllo
+                    if it.data.is_some_and(|d| ora - d.timestamp() > GIORNI_MEMORIA * 86_400) {
+                        continue;
+                    }
                     let chiave = format!("{}|{}", f.nome, it.id);
                     if st.voci.contains_key(&chiave) {
                         continue;
@@ -400,7 +405,7 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
     st.errori_dip = errori_dip;
     st.avviato = true;
     st.ultimo_giro = Some(ora);
-    st.voci.retain(|_, v| ora - v.visto < GIORNI_MEMORIA * 86_400);
+    tieni_recenti(&mut st, ora);
     // Le mod sentono gli stessi avvisi del webhook, poi un riepilogo del controllo.
     st.errori_mod.clear();
     if !avvisi.is_empty() {
@@ -441,6 +446,13 @@ pub fn giro(dir: &Path, mut st: Stato) -> Result<Stato, String> {
     }
     salva(dir, &st)?;
     Ok(st)
+}
+
+/// Tiene le notizie viste negli ultimi 30 giorni e scritte negli ultimi 30 giorni: alcuni feed (ipSpace.net)
+/// contengono tutto il loro archivio, e senza la data dell'articolo mille post vecchi sembrerebbero di oggi.
+fn tieni_recenti(st: &mut Stato, ora: i64) {
+    let da = giorno(ora - GIORNI_MEMORIA * 86_400);
+    st.voci.retain(|_, v| ora - v.visto < GIORNI_MEMORIA * 86_400 && v.data.as_ref().is_none_or(|d| *d >= da));
 }
 
 /// Il riassunto delle ultime 24 ore: una frase con i numeri e le cose che pesano ancora da leggere (al massimo 5).
@@ -1049,6 +1061,21 @@ mod test {
         assert_eq!(alza_con_mod(3, false, &[s("importante", true)]), 1, "anche_senza_parole alza comunque");
         assert_eq!(alza_con_mod(0, true, &[s("importante", false)]), 0, "un segnale non abbassa mai il livello");
         assert_eq!(alza_con_mod(2, true, &[s("", false)]), 2, "senza livello è solo un'etichetta");
+    }
+
+    #[test]
+    fn notizie_vecchie_di_un_archivio_non_restano() {
+        let ora = adesso();
+        let voce = |data: Option<String>, visto: i64| Voce { fonte: "f".into(), area: "s".into(), titolo: "t".into(), link: String::new(), data, visto, prio: 2, tocca: vec![], testo: String::new(), letto: true, rumore: false, segnali: vec![] };
+        let mut st = Stato::default();
+        st.voci.insert("vecchia".into(), voce(Some("2019-03-01".into()), ora)); // vista oggi, scritta nel 2019
+        st.voci.insert("nuova".into(), voce(Some(giorno(ora - 86_400)), ora));
+        st.voci.insert("senza data".into(), voce(None, ora));
+        st.voci.insert("vista tempo fa".into(), voce(None, ora - 40 * 86_400));
+        tieni_recenti(&mut st, ora);
+        let mut rimaste: Vec<&str> = st.voci.keys().map(String::as_str).collect();
+        rimaste.sort();
+        assert_eq!(rimaste, vec!["nuova", "senza data"]);
     }
 
     #[test]

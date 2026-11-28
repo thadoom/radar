@@ -673,14 +673,10 @@ impl App {
         }
 
         let rotte = self.st.fonti.iter().filter(|(n, s)| s.errore.is_some() && self.cfg.as_ref().is_ok_and(|c| c.fonte.iter().any(|f| &f.nome == *n && f.attiva))).count();
-        let ferme = self.st.fonti.iter().filter(|(n, s)| s.ferma().is_some() && self.cfg.as_ref().is_ok_and(|c| c.fonte.iter().any(|f| &f.nome == *n && f.attiva))).count();
-        if rotte + ferme > 0 {
-            let t = match (rotte, ferme) {
-                (1, _) => tr!("{i}  1 fonte non risponde", i = ic::WARNING),
-                (r, _) if r > 1 => tr!("{i}  {n} fonti non rispondono", i = ic::WARNING, n = r),
-                (_, 1) => tr!("{i}  1 fonte ferma da mesi", i = ic::WARNING),
-                (_, n) => tr!("{i}  {n} fonti ferme da mesi", i = ic::WARNING, n = n),
-            };
+        // In alto solo le fonti che non rispondono: un blog che scrive due volte l'anno non è un guasto.
+        // Quelle ferme da mesi si vedono in arancione nell'elenco delle fonti, in Impostazioni.
+        if rotte > 0 {
+            let t = if rotte == 1 { tr!("{i}  1 fonte non risponde", i = ic::WARNING) } else { tr!("{i}  {n} fonti non rispondono", i = ic::WARNING, n = rotte) };
             let g = ui.fonts(|fo| fo.layout_no_wrap(t, f(12.5), ATTENTION));
             let r = Rect::from_min_size(pos2(x - 20.0 - g.size().x - 16.0, cy - 13.0), vec2(g.size().x + 16.0, 26.0));
             let resp = ui.interact(r, Id::new("rotte"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Vedi quali in Impostazioni"));

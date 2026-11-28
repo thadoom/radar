@@ -72,7 +72,7 @@ Su Linux e macOS la finestra usa i caratteri di serie della libreria grafica, su
 
 - **Da leggere** apre con una frase sullo stato ("3 cose da guardare subito."), poi le urgenti e le importanti, poi il resto per sezione. Se non c'è niente di nuovo che pesa, mostra le importanti della settimana già lette.
 - Passando sopra una notizia compaiono le azioni: apri, copia il link, segna letta e **meno notizie così**. L'ultima apre un menu per togliere la parola che l'ha fatta salire, tenere da quella fonte solo le notizie con le tue parole, o mettere la fonte in pausa. Il clic sulla riga apre l'articolo.
-- Una fonte che risponde ma non pubblica da più di 60 giorni compare in alto come "ferma da mesi": spesso è un feed spostato senza preavviso.
+- Una fonte che risponde ma non pubblica da più di 60 giorni è segnata in arancione nell'elenco delle fonti ("Niente di nuovo da N giorni"): a volte è un feed spostato senza preavviso, a volte solo un blog che scrive di rado. In alto compaiono solo le fonti che non rispondono.
 - **Da sistemare** raccoglie le notizie importanti e le falle gravi nei tuoi progetti; **Falle nelle dipendenze** ha il dettaglio pacchetto per pacchetto, con la versione minima che corregge e un bottone che copia le istruzioni per aggiornare.
 - Il testo parte un po' più grande del normale. In Impostazioni ci sono quattro misure; `Ctrl +` e `Ctrl −` ingrandiscono al volo.
 - Il logo in alto a sinistra è un piccolo radar: la lancetta gira mentre legge le fonti, e da fermo un arco mostra quanto manca al prossimo controllo.
