@@ -196,6 +196,8 @@ Le mod partono spente e si accendono una per una in **Fonti e impostazioni → M
 
 Come farne una, per persone e agenti AI: [AGENTS.md](AGENTS.md).
 
+Se usi [herdr](https://herdr.dev), in [`herdr-mod/radar`](herdr-mod/radar) c'è una mod che controlla le falle dei progetti di ogni space direttamente dentro herdr, senza Radar aperto.
+
 ### Aggiornamenti
 
 
@@ -431,6 +433,8 @@ A mod is a folder inside `mod/`, in the data folder, with a `mod.toml` file. It 
 Mods start switched off and are turned on one by one in **Sources and settings → Mods**, which shows in orange the ones that run commands. `radar --prova-mod name` tests them with fake data. [`mod-esempi/`](mod-esempi) has three to copy: ransomware signals, a pack of Italian security sources, and sending to Telegram.
 
 How to make one, for people and AI agents: [AGENTS.md](AGENTS.md).
+
+If you use [herdr](https://herdr.dev), [`herdr-mod/radar`](herdr-mod/radar) has a mod that checks every space's project for vulnerabilities right inside herdr, without Radar open.
 
 ### Updates
 

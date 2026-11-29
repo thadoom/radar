@@ -6,6 +6,7 @@
 //!   radar --aggiorna        scarica e installa l'ultima versione, se è più nuova
 //!   radar --prova-mod nome  esegue i comandi di una mod con dati finti
 
+
 //! Compilato con --no-default-features non c'è la finestra e senza argomenti parte --servizio.
 //! Configurazione e stato stanno in %APPDATA%\Radar (Windows) o ~/.config/radar; RADAR_DIR o un argomento li spostano.
 #![cfg_attr(all(not(test), feature = "finestra"), windows_subsystem = "windows")]

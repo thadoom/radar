@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Falle nei progetti",
+  "overlay": { "kind": "dialog", "width": 660, "height": 760 },
+  "palette": [
+    { "title": "Falle nei progetti", "command": "mod.open", "args": { "name": "radar" }, "words": "falle vulnerabilità dipendenze lockfile sicurezza osv cve radar npm pnpm" }
+  ]
+}

@@ -502,6 +502,19 @@ pub fn lockfile_locale(percorso: &str) -> Option<String> {
     ["pnpm-lock.yaml", "package-lock.json"].iter().map(|n| p.join(n)).find(|f| ok(f)).map(|f| f.display().to_string())
 }
 
+/// Aggiunge un progetto sul computer da una cartella o dal lockfile. Torna il nome, o perché non si può.
+pub fn aggiungi_locale(cfg: &mut Config, percorso: &str) -> Result<String, String> {
+    let file = lockfile_locale(percorso).ok_or_else(|| tr!("In {p} non c'è un package-lock.json o pnpm-lock.yaml", p = percorso.trim()))?;
+    // "D:/x/pnpm-lock.yaml" e "D:\x\pnpm-lock.yaml" sono lo stesso file
+    let uguale = |a: &str| a.replace('\\', "/").eq_ignore_ascii_case(&file.replace('\\', "/"));
+    if cfg.dipendenze.iter().any(|d| d.github.is_empty() && uguale(&d.lockfile)) {
+        return Err(tr!("Questo progetto c'è già").into());
+    }
+    let cartella = Path::new(&file).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| file.clone());
+    cfg.dipendenze.push(Dip { nome: cartella.clone(), lockfile: file, github: String::new(), ramo: String::new() });
+    Ok(cartella)
+}
+
 /// Le tue parole trovate, i segnali e il livello di un testo di quella fonte.
 fn classifica(cfg: &Config, f: &Fonte, testo: &str) -> (Vec<String>, Vec<String>, u8) {
     let tocca = parole(&cfg.parole, testo);
@@ -1050,6 +1063,10 @@ mod test {
         assert_eq!(lockfile_locale(&file).as_deref(), Some(file.as_str()), "anche il file stesso va bene");
         assert_eq!(lockfile_locale(&format!("\"{cartella}\"")), Some(file.clone()), "le virgolette di Esplora risorse si tolgono");
         assert!(lockfile_locale(&dir.display().to_string()).is_none(), "una cartella senza lockfile non è un progetto");
+        let mut cfg = Config::default();
+        assert_eq!(aggiungi_locale(&mut cfg, &cartella).as_deref(), Ok("sito"));
+        let con_barre = file.replace('\\', "/").to_uppercase();
+        assert!(aggiungi_locale(&mut cfg, &con_barre).is_err(), "stesso file scritto con / e maiuscole: niente doppione");
         let _ = fs::remove_dir_all(&dir);
     }
 

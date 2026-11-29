@@ -2369,17 +2369,6 @@ fn collega(token: String) -> EsitoGithub {
     }
 }
 
-/// Aggiunge un progetto sul computer da una cartella o dal lockfile. Torna il nome, o perché non si può.
-fn aggiungi_locale(cfg: &mut Config, percorso: &str) -> Result<String, String> {
-    let file = lockfile_locale(percorso).ok_or_else(|| tr!("In {p} non c'è un package-lock.json o pnpm-lock.yaml", p = percorso.trim()))?;
-    if cfg.dipendenze.iter().any(|d| d.github.is_empty() && d.lockfile == file) {
-        return Err(tr!("Questo progetto c'è già").into());
-    }
-    let cartella = Path::new(&file).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| file.clone());
-    cfg.dipendenze.push(Dip { nome: cartella.clone(), lockfile: file, github: String::new(), ramo: String::new() });
-    Ok(cartella)
-}
-
 /// "Aggiunte 3 fonti e 5 parole", o che non c'era niente di nuovo.
 fn esito_import(fonti: usize, parole: usize) -> String {
     let f = match fonti {
